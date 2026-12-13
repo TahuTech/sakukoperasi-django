@@ -3,6 +3,11 @@
 {% block content %}
 {# Kartu berada di dalam #content-main.app-list (sama seperti daftar menu) agar gaya link bawaan Django tidak menggarisbawahinya. #}
 <div id="content-main" class="app-list">
+  {% if clock_problem %}
+  <ul class="messagelist">
+    <li class="warning">{{ clock_problem }} Bunga simpanan belum diposting. Minta pengurus mengecek jam PC.</li>
+  </ul>
+  {% endif %}
   {% if dashboard_cards %}
   <section class="sk-dashboard" aria-label="Ringkasan">
     {% for card in dashboard_cards %}

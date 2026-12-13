@@ -29,6 +29,10 @@ def env_bool(name, default=False):
     return os.getenv(name, str(default)).strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def env_int(name, default):
+    return int(os.getenv(name, '').strip() or default)
+
+
 def env_list(name, default=''):
     return [item.strip() for item in os.getenv(name, default).split(',') if item.strip()]
 
@@ -44,6 +48,10 @@ DATA_DIR = Path(os.getenv('SAKU_DATA_DIR') or ROOT_DIR / 'data')
 # Folder backup pilihan (mis. flashdisk). Bila tidak tersedia, backup disimpan di LOCAL_BACKUP_DIR.
 LOCAL_BACKUP_DIR = ROOT_DIR / 'backup'
 BACKUP_DIR = ROOT_DIR / os.getenv('BACKUP_DIR') if os.getenv('BACKUP_DIR') else LOCAL_BACKUP_DIR
+# Backup berkala selama aplikasi jalan (menit); 0 = hanya saat start dan saat ditutup.
+BACKUP_INTERVAL_MINUTES = env_int('BACKUP_INTERVAL_MINUTES', 30)
+# PC dipakai mingguan: jeda lebih lama dari ini dianggap jam mencurigakan sampai pengurus mengonfirmasi.
+MAX_CLOCK_JUMP_DAYS = env_int('MAX_CLOCK_JUMP_DAYS', 35)
 
 # Semua konfigurasi sensitif dibaca dari environment (lihat .env.example).
 # Default aman untuk production: DEBUG mati dan SECRET_KEY wajib diisi.

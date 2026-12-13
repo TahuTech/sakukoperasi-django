@@ -2,14 +2,17 @@
 """
 Peluncur mode lokal (satu PC, SQLite, HTTP di WiFi). Dipakai oleh skrip di windows/ dan linux/.
 
-    python lokal.py setup | start | backup | restore [file]
+    python lokal.py setup | start | backup | restore [file] | confirm-date
 """
 import os
 import sys
 
 from sakukoperasi.envfile import load_env_file
 
-COMMANDS = {'setup': 'setup_local', 'start': 'serve_local', 'backup': 'backup_db', 'restore': 'restore_db'}
+COMMANDS = {
+    'setup': 'setup_local', 'start': 'serve_local', 'backup': 'backup_db', 'restore': 'restore_db',
+    'confirm-date': 'confirm_date',
+}
 
 
 def main():

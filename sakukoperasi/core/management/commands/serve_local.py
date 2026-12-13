@@ -5,8 +5,9 @@ from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
 from core.backup import BackupError
-from core.maintenance import DateWatcher, daily_job, start_date_watcher, startup_maintenance
+from core.maintenance import AutoBackup, DateWatcher, daily_job, start_background, startup_maintenance
 from core.server_lock import AlreadyRunning, server_lock
+from core.shutdown import install_stop_handlers
 
 from ._local import require_sqlite
 
@@ -51,7 +52,7 @@ class Command(BaseCommand):
         from django.core.wsgi import get_wsgi_application
         from waitress import create_server
 
-        startup_maintenance(self.stdout, self.style)
+        last_backup = startup_maintenance(self.stdout, self.style)
         call_command('collectstatic', interactive=False, verbosity=0)
         # Dibuat setelah collectstatic karena WhiteNoise mendata file statis saat aplikasi dibuat.
         application = get_wsgi_application()
@@ -68,8 +69,29 @@ class Command(BaseCommand):
         self.stdout.write('Biarkan jendela ini terbuka. Untuk berhenti: tekan Ctrl+C atau tutup jendela.\n')
         self.stdout.flush()
 
-        stop = start_date_watcher(DateWatcher(daily_job))
+        auto_backup = AutoBackup(
+            settings.DATABASES['default']['NAME'], settings.BACKUP_INTERVAL_MINUTES,
+            last_backup=last_backup, report=self.report,
+        )
+        watcher = DateWatcher(lambda: daily_job(self.stdout, self.style))
+
+        def final_backup():
+            try:
+                auto_backup.run_if_changed()
+            except Exception as exc:  # noqa: BLE001 - aplikasi sedang ditutup, cukup laporkan
+                try:
+                    self.stderr.write(f'PERINGATAN: backup saat ditutup gagal: {exc}')
+                except OSError:
+                    pass
+
+        stop = start_background(watcher.check, auto_backup.tick)
         try:
+            install_stop_handlers(final_backup)
             server.run()
         finally:
             stop.set()
+            final_backup()
+
+    def report(self, message):
+        self.stdout.write(message)
+        self.stdout.flush()

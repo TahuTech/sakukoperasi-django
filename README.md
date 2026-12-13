@@ -15,6 +15,8 @@ Data ada di `data/` (database & SECRET_KEY) dan `backup/`; keduanya tidak masuk 
 | `DB_ENGINE` | `sqlite` | `postgresql` untuk Docker/server |
 | `BACKUP_DIR` | `backup/` | Folder tujuan backup (harus sudah ada) |
 | `DJANGO_ALLOWED_HOSTS` | `*` (lewat `lokal.py`) | Batasi alamat bila perlu |
+| `BACKUP_INTERVAL_MINUTES` | `30` | Backup berkala saat data berubah; `0` = hanya start & tutup |
+| `MAX_CLOCK_JUMP_DAYS` | `35` | Lompatan tanggal yang menahan posting bunga sampai dikonfirmasi |
 | `SAKU_DATA_DIR` | `data/` | Lokasi database & SECRET_KEY |
 
 `sakukoperasi/lokal.py` selalu memakai SQLite, DEBUG mati, dan cookie non-secure (HTTP), apa pun isi `.env`.

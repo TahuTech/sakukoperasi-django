@@ -1,5 +1,6 @@
 """Backup & restore database SQLite (mode lokal)."""
 
+import hashlib
 import re
 import shutil
 import sqlite3
@@ -9,6 +10,10 @@ from datetime import datetime
 from pathlib import Path
 
 KEEP_BACKUPS = 30
+# Backup berkala & saat ditutup. Hanya beberapa terbaru per hari yang disimpan, agar dalam 30 slot
+# riwayat tetap mencakup banyak minggu, bukan habis oleh satu hari yang sibuk.
+AUTO_LABEL = 'otomatis'
+AUTO_KEEP_PER_DAY = 3
 PREFIX = 'sakukoperasi-'
 NAME_PATTERN = re.compile(rf'^{PREFIX}(\d{{8}}-\d{{6}})(?:-(\d+))?(?:-[a-z-]+)?\.sqlite3$')
 REQUIRED_TABLES = {'django_migrations', 'member_member'}
@@ -32,6 +37,28 @@ def list_backups(folder):
         if match:
             found.append(((match[1], int(match[2] or 1)), path))
     return [path for _, path in sorted(found)]
+
+
+def fingerprint(database):
+    """
+    Sidik isi data, untuk mengetahui apakah ada perubahan sejak backup terakhir.
+    Sesi & waktu login diabaikan: orang yang hanya login tidak mengubah data koperasi.
+    """
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(database, timeout=30)) as db:
+        db.execute('BEGIN')  # satu snapshot untuk semua tabel
+        tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        for table in tables:
+            if table == 'django_session':
+                continue
+            columns = [row[1] for row in db.execute(f'PRAGMA table_info("{table}")')]
+            if table == 'auth_user':
+                columns.remove('last_login')
+            selected = ', '.join(f'"{column}"' for column in columns)
+            digest.update(table.encode())
+            for row in db.execute(f'SELECT {selected} FROM "{table}" ORDER BY rowid'):
+                digest.update(repr(row).encode())
+    return digest.hexdigest()
 
 
 def _new_path(folder, label):
@@ -68,7 +95,20 @@ def _backup_into(source, folder, label):
     return final
 
 
+def _thin_auto(folder, newest):
+    """Sisakan AUTO_KEEP_PER_DAY backup otomatis pada hari yang sama dengan `newest`."""
+    day = NAME_PATTERN.match(newest.name)[1][:8]
+    same_day = [
+        path for path in list_backups(folder)
+        if path != newest and path.name.endswith(f'-{AUTO_LABEL}.sqlite3') and NAME_PATTERN.match(path.name)[1][:8] == day
+    ]
+    for path in same_day[:max(len(same_day) - (AUTO_KEEP_PER_DAY - 1), 0)]:
+        path.unlink(missing_ok=True)
+
+
 def _prune(folder, keep, newest):
+    if newest.name.endswith(f'-{AUTO_LABEL}.sqlite3'):
+        _thin_auto(folder, newest)
     others = [path for path in list_backups(folder) if path != newest]
     # `newest` tidak pernah dihapus, sekalipun jam PC mundur sehingga namanya tampak paling lama.
     for path in others[:max(len(others) - (keep - 1), 0)]:

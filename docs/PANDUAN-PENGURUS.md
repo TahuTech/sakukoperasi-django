@@ -38,14 +38,28 @@ Salin seluruh folder aplikasi (termasuk folder `vendor`) ke PC koperasi, lalu ja
    yang salah membuat status telat serta bunga salah hitung (transaksi bunga tidak bisa dihapus).
 2. Jalankan `windows\start.bat` (Linux: `linux/start.sh`), kecuali sudah jalan otomatis.
 3. Biarkan jendelanya terbuka selama dipakai.
-4. **Selesai bertugas: jalankan backup** (`windows\backup.bat` / `linux/backup.sh`), baru tutup
-   aplikasi dan matikan PC.
+4. **Selesai bertugas: tutup aplikasi** (tekan `Ctrl+C` atau tutup jendelanya), tunggu sebentar, baru
+   matikan PC. Saat ditutup, aplikasi membuat backup bila ada perubahan.
 
 Setiap kali dijalankan, aplikasi otomatis: membuat backup, memperbarui basis data, memperbarui status
 pinjaman telat, dan memposting bunga simpanan untuk semua bulan yang terlewat (tidak akan dobel).
 
-> Backup otomatis dibuat **saat aplikasi dinyalakan**, jadi belum berisi transaksi hari itu.
-> Karena itu langkah 4 penting.
+Selama aplikasi jalan, backup otomatis juga dibuat tiap 30 menit bila ada perubahan data. Jadi bila
+listrik padam, yang tidak ikut terbackup paling banyak pekerjaan 30 menit terakhir.
+
+> Di Windows, jangan langsung *Shut down* selagi jendela aplikasi masih terbuka: tutup aplikasinya dulu,
+> supaya backup terakhir pasti terbuat.
+
+### Peringatan jam
+
+Bila muncul **PERINGATAN JAM** (di jendela aplikasi dan di dasbor), aplikasi tetap bisa dipakai tetapi
+**bunga simpanan ditahan**. Ini terjadi bila tanggal PC lebih awal dari transaksi terakhir, atau lebih
+dari 35 hari sejak terakhir dipakai.
+
+1. **Jangan input transaksi dulu.** Cek tanggal dan jam PC.
+2. Bila **salah**: betulkan, lalu tutup dan jalankan lagi aplikasinya.
+3. Bila **benar** (misalnya koperasi memang lama libur): jalankan `windows\confirm-date.bat`
+   (`linux/confirm-date.sh`) dan ketik `YA`. Bunga semua bulan yang terlewat lalu diposting.
 
 ## 3. Membuka dari HP atau laptop lain
 
@@ -65,9 +79,11 @@ umum atau WiFi tamu, beri setiap petugas akun sendiri, dan keluar (logout) setel
 
 ## 4. Backup
 
-- Jalankan `windows\backup.bat` / `linux/backup.sh` kapan saja, boleh saat aplikasi sedang dipakai.
+- Otomatis: saat aplikasi dijalankan, tiap 30 menit bila ada perubahan data, dan saat ditutup.
+- Manual: jalankan `windows\backup.bat` / `linux/backup.sh` kapan saja, boleh saat aplikasi dipakai.
 - Nama file berisi tanggal dan jam: `sakukoperasi-20261212-083000.sqlite3`.
-- Disimpan **30 backup terbaru**; yang lebih lama dihapus otomatis.
+- Disimpan **30 backup terbaru**; yang lebih lama dihapus otomatis. Backup berkala berakhiran
+  `-otomatis`, dan hanya 3 terbaru per hari yang disimpan.
 - Tanpa pengaturan, backup ada di folder `backup` di PC. **Disarankan ke flashdisk**, agar data selamat
   bila PC rusak:
   1. Buat folder di flashdisk, mis. `BackupKoperasi`.

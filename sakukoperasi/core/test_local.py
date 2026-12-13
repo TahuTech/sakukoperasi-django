@@ -2,28 +2,42 @@
 
 import json
 import os
+import signal
+import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+import unittest
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from unittest import mock
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase, TestCase
+from django.core.management.color import no_style
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.utils import timezone
 
 from sakukoperasi.envfile import load_env_file, load_or_create_secret_key
 
-from .backup import BackupError, create_backup, list_backups, restore_backup
-from .maintenance import DateWatcher, catch_up_interest, pending_interest_periods
-from .models import SavingsInterestRule, SavingsTransaction
+from .backup import AUTO_LABEL, BackupError, create_backup, fingerprint, list_backups, restore_backup
+from .clock import clock_problem, latest_record_date, trust_date
+from .maintenance import (
+    AutoBackup,
+    DateWatcher,
+    catch_up_interest,
+    guarded_catch_up,
+    pending_interest_periods,
+)
+from .models import Loan, LoanPayment, SavingsInterestRule, SavingsTransaction
 from .server_lock import AlreadyRunning, server_lock
-from .tests import DEPOSIT, add_transaction, create_account, voluntary_product
+from .tests import DEPOSIT, add_transaction, create_account, create_member, create_rate, voluntary_product
 
 
 class CatchUpInterestTests(TestCase):
@@ -272,3 +286,242 @@ class LocalConfigTests(TempDirMixin, SimpleTestCase):
         result = self.load_settings(DB_ENGINE='postgresql')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('DJANGO_SECRET_KEY wajib diisi', result.stderr)
+
+
+class AutoBackupTests(TempDirMixin, SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.database = self.tmp / 'data.sqlite3'
+        self.folder = self.tmp / 'backup'
+        make_database(self.database, 'awal')
+        with closing(sqlite3.connect(self.database)) as db:
+            db.executescript(
+                'CREATE TABLE django_session (session_key TEXT PRIMARY KEY);'
+                'CREATE TABLE auth_user (id INTEGER PRIMARY KEY, username TEXT, last_login TEXT);'
+                "INSERT INTO auth_user VALUES (1, 'admin', NULL);"
+            )
+        overrides = override_settings(BACKUP_DIR=self.folder, LOCAL_BACKUP_DIR=self.folder)
+        overrides.enable()
+        self.addCleanup(overrides.disable)
+        self.now = 0
+        self.startup = create_backup(self.database, self.folder, self.folder).path
+        self.auto = AutoBackup(
+            self.database, 30, last_backup=self.startup, report=lambda message: None, clock=lambda: self.now,
+        )
+
+    def write(self, sql):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute(sql)
+            db.commit()
+
+    def backups(self):
+        return [path for path in list_backups(self.folder) if AUTO_LABEL in path.name]
+
+    def test_nothing_when_unchanged(self):
+        self.assertIsNone(self.auto.run_if_changed())
+        self.assertEqual(self.backups(), [])
+
+    def test_login_alone_is_not_a_change(self):
+        self.write("INSERT INTO django_session VALUES ('abc')")
+        self.write("UPDATE auth_user SET last_login = '2026-01-01'")
+        self.assertIsNone(self.auto.run_if_changed())
+
+    def test_change_is_backed_up_once(self):
+        self.write("UPDATE member_member SET name = 'baru'")
+        result = self.auto.run_if_changed()
+        self.assertEqual(read_marker(result.path), 'baru')
+        self.assertIsNone(self.auto.run_if_changed())
+
+    def test_runs_only_after_interval(self):
+        self.write("UPDATE member_member SET name = 'baru'")
+        self.now = 30 * 60 - 1
+        self.auto.tick()
+        self.assertEqual(self.backups(), [])
+        self.now = 30 * 60
+        self.auto.tick()
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_zero_interval_disables_periodic_backup_only(self):
+        auto = AutoBackup(self.database, 0, report=lambda message: None, clock=lambda: 10 ** 9)
+        auto.tick()
+        self.assertEqual(self.backups(), [])
+        self.assertIsNotNone(auto.run_if_changed())
+
+    def test_keeps_three_per_day_and_never_removes_other_backups(self):
+        yesterday = self.folder / f'sakukoperasi-20200101-000000-{AUTO_LABEL}.sqlite3'
+        yesterday.touch()
+        results = []
+        for number in range(5):
+            self.write(f"UPDATE member_member SET name = '{number}'")
+            results.append(self.auto.run_if_changed().path)
+        self.assertEqual(self.backups(), [yesterday, *results[-3:]])
+        self.assertTrue(self.startup.exists())
+
+    def test_fingerprint_matches_between_database_and_its_backup(self):
+        self.assertEqual(fingerprint(self.database), fingerprint(self.startup))
+
+
+class ClockTests(TempDirMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        overrides = override_settings(DATA_DIR=self.tmp, MAX_CLOCK_JUMP_DAYS=35, LOCAL_MODE=True)
+        overrides.enable()
+        self.addCleanup(overrides.disable)
+        self.account = create_account(opened_date=date(2026, 1, 1))
+        self.record(date(2026, 3, 7))
+        SavingsInterestRule.objects.create(
+            product=voluntary_product(), effective_from=date(2026, 3, 1), annual_rate=Decimal('12'),
+            basis=SavingsInterestRule.Basis.END_BALANCE,
+        )
+
+    def record(self, on_date):
+        """Transaksi yang dicatat saat jam PC menunjukkan `on_date`."""
+        # Tanggal diubah setelah disimpan karena model menolak tanggal di masa depan menurut jam PC asli.
+        tx = add_transaction(self.account, DEPOSIT, '1000000')
+        SavingsTransaction.objects.filter(pk=tx.pk).update(transaction_date=on_date, created_at=self.moment(on_date))
+
+    def moment(self, on_date):
+        return timezone.make_aware(datetime(on_date.year, on_date.month, on_date.day, 9))
+
+    def run_guarded(self, today):
+        out = StringIO()
+        posted = guarded_catch_up(out, no_style(), today=today)
+        return posted, out.getvalue()
+
+    def interest_count(self):
+        return SavingsTransaction.objects.filter(transaction_type='interest').count()
+
+    def test_normal_weekly_use_posts_interest(self):
+        for today in (date(2026, 3, 14), date(2026, 3, 21), date(2026, 3, 28), date(2026, 4, 4)):
+            self.assertTrue(self.run_guarded(today)[0], today)
+        self.assertEqual(self.interest_count(), 1)
+
+    def test_date_before_last_transaction_blocks_interest(self):
+        posted, output = self.run_guarded(date(2026, 3, 6))
+        self.assertFalse(posted)
+        self.assertIn('lebih awal dari transaksi terakhir', output)
+        self.assertIn('Cek tanggal', output)
+
+    def test_date_before_last_run_blocks_interest(self):
+        trust_date(date(2026, 4, 4))
+        self.assertIn('terakhir dipakai', clock_problem(date(2026, 3, 28)))
+
+    def test_big_jump_blocks_interest_and_stays_blocked(self):
+        self.run_guarded(date(2026, 3, 7))
+        for _ in range(2):
+            posted, output = self.run_guarded(date(2027, 3, 6))
+            self.assertFalse(posted)
+            self.assertIn('melompat', output)
+        self.assertEqual(self.interest_count(), 0)
+
+    def test_transaction_entered_with_wrong_clock_does_not_hide_the_jump(self):
+        self.run_guarded(date(2026, 3, 7))
+        self.record(date(2027, 3, 6))
+        self.assertFalse(self.run_guarded(date(2027, 3, 13))[0])
+        self.assertEqual(self.interest_count(), 0)
+
+    def test_jump_is_checked_against_records_on_first_run(self):
+        self.assertIn('melompat', clock_problem(date(2026, 6, 1)))
+
+    def test_jump_limit_is_inclusive(self):
+        self.assertEqual(clock_problem(date(2026, 3, 7) + timedelta(days=35)), '')
+        self.assertNotEqual(clock_problem(date(2026, 3, 7) + timedelta(days=36)), '')
+
+    def test_mistyped_future_payment_date_does_not_block(self):
+        loan = Loan.objects.create(
+            member=create_member(), loan_rate_table=create_rate(Loan.LoanType.WEEKLY), loan_date=date(2026, 3, 1),
+        )
+        payment = LoanPayment.objects.create(loan=loan, amount=Decimal('1000'), payment_date=date(2030, 1, 1))
+        for model, pk in ((Loan, loan.pk), (LoanPayment, payment.pk)):
+            model.objects.filter(pk=pk).update(created_at=self.moment(date(2026, 3, 7)))
+        self.assertEqual(latest_record_date(), date(2026, 3, 7))
+
+    def test_confirm_posts_missed_months_and_clears_warning(self):
+        # Tanggal nyata dipakai karena perintah membaca jam PC.
+        trust_date(timezone.localdate() - timedelta(days=100))
+        with mock.patch('core.management.commands.confirm_date.backup_now') as backup:
+            with mock.patch('builtins.input', return_value='tidak'), self.assertRaises(CommandError):
+                call_command('confirm_date', stdout=StringIO())
+            backup.assert_not_called()
+            self.assertEqual(self.interest_count(), 0)
+
+            with mock.patch('builtins.input', return_value='YA'):
+                call_command('confirm_date', stdout=StringIO())
+        backup.assert_called_once()
+        self.assertGreater(self.interest_count(), 0)
+        self.assertEqual(clock_problem(), '')
+
+    def test_confirm_accepts_future_dated_records(self):
+        trust_date(date(2026, 3, 1))  # pengurus memastikan hari ini 1 Mar, sebelum tanggal transaksi
+        self.assertEqual(clock_problem(date(2026, 3, 1)), '')
+        self.assertEqual(clock_problem(date(2026, 3, 8)), '')
+
+    def test_damaged_state_file_is_ignored(self):
+        (self.tmp / 'tanggal_terakhir.json').write_text('rusak')
+        self.assertEqual(clock_problem(date(2026, 3, 14)), '')
+
+    def test_dashboard_shows_warning(self):
+        self.client.force_login(get_user_model().objects.create_superuser('admin', 'a@a.id', 'Rahasia-Kuat-123'))
+        trust_date(timezone.localdate() - timedelta(days=100))
+        self.assertContains(self.client.get('/admin/'), 'mengecek jam')
+        trust_date()
+        self.assertNotContains(self.client.get('/admin/'), 'mengecek jam')
+
+
+class CloseBackupTests(TempDirMixin, SimpleTestCase):
+    """
+    Menjalankan server sungguhan lalu menghentikannya, seperti systemd atau terminal ditutup.
+    Di Windows memakai Ctrl+Break; menutup jendela konsol tidak bisa disimulasikan di test.
+    """
+
+    def serve_and_stop(self, stop_signal, change=None):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        env = {
+            **os.environ, 'SAKU_DATA_DIR': str(self.tmp / 'data'), 'BACKUP_DIR': str(self.tmp),
+            'DJANGO_SECRET_KEY': '', 'PYTHONUNBUFFERED': '1',
+        }
+        process = subprocess.Popen(
+            [sys.executable, 'lokal.py', 'start', '--host', '127.0.0.1', '--port', str(port)],
+            cwd=settings.BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            # Windows: Ctrl+Break hanya bisa dikirim ke grup proses tersendiri.
+            creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0),
+        )
+        timer = threading.Timer(120, process.kill)
+        timer.start()
+        try:
+            output = []
+            for line in process.stdout:
+                output.append(line)
+                if 'Biarkan jendela' in line:
+                    break
+            if change:
+                with closing(sqlite3.connect(self.tmp / 'data' / 'sakukoperasi.sqlite3', timeout=30)) as db:
+                    db.execute(change)
+                    db.commit()
+            # Server siap menerima koneksi berarti handler sinyal sudah terpasang.
+            with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
+                client.sendall('GET /admin/login/ HTTP/1.0\r\nHost: localhost\r\n\r\n'.encode())
+                client.recv(1)
+            process.send_signal(stop_signal)
+            output.append(process.communicate()[0])
+        finally:
+            timer.cancel()
+            process.kill()
+            process.wait()
+        self.assertEqual(process.returncode, 0, ''.join(output))
+        return [path for path in list_backups(self.tmp) if AUTO_LABEL in path.name]
+
+    def test_backup_on_close_only_when_data_changed(self):
+        if os.name == 'nt':
+            stop_signals = (signal.CTRL_BREAK_EVENT, signal.CTRL_BREAK_EVENT)
+        else:
+            stop_signals = (signal.SIGHUP, signal.SIGINT)
+        first = stop_signals[0] if os.name == 'nt' else signal.SIGTERM
+        self.assertEqual(len(self.serve_and_stop(first)), 1)  # database baru dibuat
+        self.assertEqual(len(self.serve_and_stop(first)), 1)  # tidak ada perubahan
+        change = "UPDATE member_savingsproduct SET name = 'Diubah' WHERE code = 'sukarela'"
+        for number, stop_signal in enumerate(stop_signals, start=2):
+            backups = self.serve_and_stop(stop_signal, change.replace('Diubah', f'Diubah {number}'))
+            self.assertEqual(len(backups), number)
