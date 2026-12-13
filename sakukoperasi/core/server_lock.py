@@ -9,6 +9,21 @@ class AlreadyRunning(Exception):
     pass
 
 
+# Dikenali installer Windows (AppMutex) agar update/uninstall tidak menimpa aplikasi yang sedang jalan.
+MUTEX_NAME = 'SakuKoperasiServer'
+_mutexes = []
+
+
+def announce_running():
+    """Windows: buat mutex bernama yang hidup selama proses ini."""
+    if os.name != 'nt':
+        return
+    import ctypes
+
+    for name in (MUTEX_NAME, f'Global\\{MUTEX_NAME}'):
+        _mutexes.append(ctypes.windll.kernel32.CreateMutexW(None, False, name))
+
+
 @contextmanager
 def server_lock(data_dir):
     """Kunci tingkat OS; otomatis lepas bila proses mati, jadi tidak ada file kunci "nyangkut"."""

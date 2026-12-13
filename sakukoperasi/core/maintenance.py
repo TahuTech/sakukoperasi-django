@@ -53,7 +53,7 @@ def guarded_catch_up(stdout, style, today=None):
         stdout.write(style.ERROR(f'PERINGATAN JAM: {problem}'))
         stdout.write(style.ERROR(
             'Bunga simpanan TIDAK diposting. Cek tanggal & jam PC. Bila sudah benar, jalankan confirm-date '
-            '(windows\\confirm-date.bat atau linux/confirm-date.sh).'
+            '(shortcut "Konfirmasi Tanggal", windows\\confirm-date.bat, atau linux/confirm-date.sh).'
         ))
         return False
     trust_date(today)

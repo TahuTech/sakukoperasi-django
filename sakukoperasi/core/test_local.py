@@ -23,10 +23,12 @@ from django.core.management.color import no_style
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
+from sakukoperasi import envfile
 from sakukoperasi.envfile import load_env_file, load_or_create_secret_key
 
 from .backup import AUTO_LABEL, BackupError, create_backup, fingerprint, list_backups, restore_backup
 from .clock import clock_problem, latest_record_date, trust_date
+from .first_run import ensure_admin, prompt_admin, seed_rules_if_empty
 from .maintenance import (
     AutoBackup,
     DateWatcher,
@@ -34,7 +36,7 @@ from .maintenance import (
     guarded_catch_up,
     pending_interest_periods,
 )
-from .models import Loan, LoanPayment, SavingsInterestRule, SavingsTransaction
+from .models import Loan, LoanPayment, LoanRateTable, LoanRule, SavingsInterestRule, SavingsTransaction
 from .server_lock import AlreadyRunning, server_lock
 from .tests import DEPOSIT, add_transaction, create_account, create_member, create_rate, voluntary_product
 
@@ -524,3 +526,48 @@ class CloseBackupTests(TempDirMixin, SimpleTestCase):
         for number, stop_signal in enumerate(stop_signals, start=2):
             backups = self.serve_and_stop(stop_signal, change.replace('Diubah', f'Diubah {number}'))
             self.assertEqual(len(backups), number)
+
+
+class FirstRunTests(TestCase):
+    def test_prompt_repeats_until_password_is_valid(self):
+        passwords = iter(['12345678', '12345678', 'Rahasia-Kuat-123', 'beda', 'Rahasia-Kuat-123', 'Rahasia-Kuat-123'])
+        out = StringIO()
+        prompt_admin(out, ask=lambda _: 'ketua', ask_password=lambda _: next(passwords))
+        user = get_user_model().objects.get()
+        self.assertEqual((user.username, user.is_superuser, user.is_staff), ('ketua', True, True))
+        self.assertTrue(user.check_password('Rahasia-Kuat-123'))
+        self.assertIn('tidak sama', out.getvalue())
+
+    def test_no_prompt_when_admin_exists(self):
+        get_user_model().objects.create_superuser('admin', 'a@a.id', 'Rahasia-Kuat-123')
+        with mock.patch('core.first_run.prompt_admin') as prompt:
+            ensure_admin(StringIO())
+        prompt.assert_not_called()
+
+    def test_without_terminal_uses_environment_password(self):
+        with mock.patch('sys.stdin', StringIO()), mock.patch.dict(os.environ, {'DEFAULT_ADMIN_PASSWORD': 'Rahasia-Kuat-123'}):
+            ensure_admin(StringIO())
+        self.assertTrue(get_user_model().objects.get(username='admin').is_superuser)
+
+    def test_rules_are_seeded_only_once(self):
+        seed_rules_if_empty(StringIO())
+        count = LoanRateTable.objects.count()
+        self.assertGreater(count, 0)
+        LoanRateTable.objects.update(admin_fee=1)
+        seed_rules_if_empty(StringIO())
+        self.assertEqual(LoanRateTable.objects.filter(admin_fee=1).count(), count)
+        self.assertEqual(LoanRule.objects.count(), 2)
+
+
+class HomeDirTests(SimpleTestCase):
+    def test_installed_program_keeps_data_outside_program_folder(self):
+        with mock.patch.object(envfile, 'FROZEN', True), mock.patch.dict(os.environ, {'PROGRAMDATA': '/pd', 'SAKU_HOME': ''}):
+            self.assertEqual(envfile.home_dir(), Path('/pd') / 'SakuKoperasi')
+
+    def test_source_checkout_uses_repository_root(self):
+        with mock.patch.dict(os.environ, {'SAKU_HOME': ''}):
+            self.assertEqual(envfile.home_dir(), Path(settings.BASE_DIR).parent)
+
+    def test_override(self):
+        with mock.patch.dict(os.environ, {'SAKU_HOME': '/lain'}):
+            self.assertEqual(envfile.home_dir(), Path('/lain'))

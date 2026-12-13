@@ -5,6 +5,33 @@ Aplikasi berjalan di **satu PC koperasi**, tanpa internet. HP dan laptop lain me
 
 ## 1. Pemasangan (sekali saja)
 
+### Windows: pakai installer (disarankan)
+
+Tidak perlu memasang Python dan tidak perlu internet.
+
+1. Salin `SakuKoperasi-Setup.exe` ke PC, lalu klik dua kali. Bila muncul *Windows protected your PC*,
+   klik **More info → Run anyway** (installer belum bertanda tangan digital). Pakai hanya file dari
+   pengelola aplikasi.
+2. Centang **Jalankan otomatis** bila diinginkan.
+3. Di akhir pemasangan, biarkan **Jalankan SakuKoperasi sekarang** tercentang. Di jendela yang muncul,
+   ketik nama pengguna dan password admin Anda sendiri.
+4. Pastikan WiFi berprofil **Private** (lihat bagian Firewall). Aturan firewall sudah dipasang otomatis.
+
+Di desktop ada shortcut **SakuKoperasi**, **Backup SakuKoperasi**, dan **Restore SakuKoperasi**.
+*Konfirmasi Tanggal*, *Pengaturan*, *Folder Data*, dan *Panduan* ada di Start Menu → SakuKoperasi.
+Di mana pun panduan ini menyebut `start.bat`, `backup.bat`, `restore.bat`, atau `confirm-date.bat`,
+pakai shortcut yang sesuai.
+
+**Data** (database, backup, kunci, pengaturan `.env`) ada di `C:\ProgramData\SakuKoperasi`, terpisah dari
+program. Update maupun uninstall **tidak menghapusnya**.
+
+**Update:** tutup aplikasi, lalu jalankan installer yang baru. Tidak perlu uninstall.
+
+**Sebelumnya memasang lewat `install.bat`?** Jalankan backup, matikan autostart lama
+(`windows\autostart.bat off`), pasang dengan installer, lalu **Restore** dari file backup tadi.
+
+### Tanpa installer (Windows atau Linux)
+
 Kebutuhan: Windows 10 ke atas atau Linux, dan **Python 3.12 atau lebih baru**.
 
 **Windows**

@@ -2,9 +2,26 @@
 
 import os
 import secrets
+import sys
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+# True bila dijalankan sebagai program hasil PyInstaller (installer Windows).
+FROZEN = getattr(sys, 'frozen', False)
+
+
+def home_dir():
+    """
+    Folder tempat .env, data, dan backup. Versi terpasang memakai folder di luar folder program,
+    agar update dan uninstall tidak menghapus data. Versi dari kode sumber memakai root repo.
+    """
+    if os.getenv('SAKU_HOME'):
+        return Path(os.environ['SAKU_HOME'])
+    if FROZEN:
+        return Path(os.getenv('PROGRAMDATA') or Path.home()) / 'SakuKoperasi'
+    return Path(__file__).resolve().parents[2]
+
+
+ROOT_DIR = home_dir()
 
 
 def load_env_file(path=ROOT_DIR / '.env'):
