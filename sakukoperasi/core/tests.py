@@ -1,4 +1,5 @@
 import threading
+import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 from io import StringIO
@@ -32,6 +33,7 @@ from .models import (
     add_months,
     rupiah,
 )
+from .kasir.views import save_once
 from .member_savings import deposit, process_exit, summary
 from .savings_interest import calculate_interest, post_monthly_interest
 
@@ -540,6 +542,20 @@ class ConcurrencyTests(TransactionTestCase):
 
         self.assertEqual(errors, [])
         self.assertEqual(Savings.objects.get(pk=savings_id).balance, Decimal('1000'))
+
+    def test_parallel_kasir_confirmation_is_saved_once(self):
+        user = get_user_model().objects.create_user('kasir', password='x')
+        token = uuid.uuid4()
+        saved, results = [], []
+
+        class Form:
+            def save(self, user):
+                saved.append(1)
+
+        errors = self.run_parallel(lambda _: results.append(save_once(token, Form(), user)), count=5)
+
+        self.assertEqual(errors, [])
+        self.assertEqual((sorted(results), len(saved)), ([False] * 4 + [True], 1))
 
     def test_parallel_payments_do_not_exceed_remaining(self):
         member = create_member()

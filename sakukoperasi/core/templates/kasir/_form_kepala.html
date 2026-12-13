@@ -1,0 +1,4 @@
+<a class="kembali" href="{{ back }}">← Kembali</a>
+<h1>{{ judul }}</h1>
+<p class="untuk"><strong>{{ member.name }}</strong> · {{ member.id_member }}</p>
+{% if form.non_field_errors %}<div class="pesan bahaya" role="alert">{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div>{% endif %}

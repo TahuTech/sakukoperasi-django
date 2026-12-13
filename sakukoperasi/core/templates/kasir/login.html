@@ -1,0 +1,16 @@
+{% extends "kasir/dasar.html" %}
+{% block judul %}Masuk{% endblock %}
+{% block header %}{% endblock %}
+{% block isi %}
+<form method="post" class="kartu sempit masuk">
+  {% csrf_token %}
+  <span class="logo besar">SK</span>
+  <h1>Masuk kasir</h1>
+  {% if form.errors %}<p class="pesan bahaya" role="alert">Nama pengguna atau kata sandi salah.</p>{% endif %}
+  <label for="id_username">Nama pengguna</label>
+  <input id="id_username" name="username" autocomplete="username" autocapitalize="none" required autofocus>
+  <label for="id_password">Kata sandi</label>
+  <input id="id_password" name="password" type="password" autocomplete="current-password" required>
+  <button class="tombol utama">Masuk</button>
+</form>
+{% endblock %}

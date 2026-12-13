@@ -88,10 +88,34 @@ dari 35 hari sejak terakhir dipakai.
 3. Bila **benar** (misalnya koperasi memang lama libur): jalankan `windows\confirm-date.bat`
    (`linux/confirm-date.sh`) dan ketik `YA`. Bunga semua bulan yang terlewat lalu diposting.
 
+### Halaman kasir
+
+Transaksi harian dikerjakan di halaman kasir (`http://localhost:8000/` di PC koperasi):
+
+1. Ketik nama atau ID di **Cari anggota**, lalu pilih orangnya.
+2. Pilih **Bayar angsuran**, **Setor simpanan**, **Tarik sukarela**, atau **Pinjaman baru**.
+3. Tekan **Simpan**, periksa nama dan nominal di layar konfirmasi, lalu **Ya, simpan**.
+
+Menambah anggota, membuka akun/rekening simpanan, mendaftarkan jaminan, menginput dan menandai denda,
+serta mengatur tarif tetap lewat admin (`/admin/`).
+
+**Akun petugas.** Buat di admin → *Users*, lalu beri izin sesuai tugas. Kasir tidak perlu *Staff status*;
+centang itu hanya untuk yang boleh membuka admin (menu Anggota, Laporan, Pengaturan).
+
+| Yang dikerjakan | Izin |
+|---|---|
+| Mencari anggota | view member |
+| Bayar angsuran | view loan, add loan payment |
+| Setor / tarik simpanan | view savings, add savings transaction |
+| Pinjaman baru | view loan, add loan |
+| Melihat saldo pokok & wajib | view member savings account |
+| Melihat denda | view loan penalty |
+| Melihat transaksi hari ini | view loan payment, view savings transaction, view loan, view loan penalty |
+
 ## 3. Membuka dari HP atau laptop lain
 
 1. Sambungkan HP ke **WiFi yang sama** dengan PC koperasi.
-2. Lihat alamat di jendela aplikasi pada PC, mis. `HP/laptop (WiFi): http://192.168.1.10:8000/admin/`.
+2. Lihat alamat di jendela aplikasi pada PC, mis. `HP/laptop (WiFi): http://192.168.1.10:8000/kasir/`.
 3. Ketik alamat itu di browser HP (lengkap dengan `http://`, bukan `https://`), lalu masuk.
 
 Tips:

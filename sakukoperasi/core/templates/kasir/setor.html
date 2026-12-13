@@ -1,0 +1,39 @@
+{% extends "kasir/dasar.html" %}
+{% load kasir_format %}
+{% block judul %}Setor simpanan{% endblock %}
+{% block isi %}
+<div class="sempit">
+  {% include "kasir/_form_kepala.html" with judul="Setor simpanan" %}
+  {% if form.options %}
+  <form method="post" class="kartu" novalidate>
+    {% csrf_token %}
+    <fieldset class="pilihan">
+      <legend>Setor ke</legend>
+      {% for option in form.options %}
+      <label>
+        <input type="radio" name="savings" value="{{ option.value }}" {% if form.selected_savings == option.value %}checked{% endif %}
+               data-angsuran="{{ option.bill|stringformat:'.2f' }}">
+        <span>
+          <strong>{{ option.savings.product.name }}</strong>
+          <small>{{ option.savings.account_number }} · Saldo {{ option.balance|rupiah }}{% if option.bill %} · Perlu dibayar {{ option.bill|rupiah }}{% endif %}</small>
+          {% if option.arrears %}<small class="merah">Termasuk tunggakan {{ option.arrears|rupiah }}</small>{% endif %}
+        </span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    {{ form.savings.errors }}
+
+    <label for="{{ form.amount.id_for_label }}">Nominal (Rp)</label>
+    {{ form.amount }}
+    {{ form.amount.errors }}
+
+    <label for="{{ form.notes.id_for_label }}">{{ form.notes.label }}</label>
+    {{ form.notes }}
+
+    <div class="bilah"><button class="tombol utama">Simpan</button></div>
+  </form>
+  {% else %}
+  <p class="kartu">Anggota ini belum punya akun simpanan atau rekening sukarela. Buka dulu lewat menu admin.</p>
+  {% endif %}
+</div>
+{% endblock %}

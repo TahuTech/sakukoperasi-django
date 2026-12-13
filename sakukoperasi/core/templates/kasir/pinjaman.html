@@ -1,0 +1,29 @@
+{% extends "kasir/dasar.html" %}
+{% block judul %}Pinjaman baru{% endblock %}
+{% block isi %}
+<div class="sempit">
+  {% include "kasir/_form_kepala.html" with judul="Pinjaman baru" %}
+  {% if not member.is_active %}
+  <p class="kartu">Anggota nonaktif tidak dapat mengajukan pinjaman.</p>
+  {% else %}
+  {% if form.busy_types %}<p class="pesan awas">Masih ada pinjaman {{ form.busy_types|join:" dan " }} yang belum lunas.</p>{% endif %}
+  {% if form.available %}
+  <form method="post" class="kartu" novalidate>
+    {% csrf_token %}
+    <label for="{{ form.rate.id_for_label }}">{{ form.rate.label }}</label>
+    {{ form.rate }}
+    {{ form.rate.errors }}
+
+    <label for="{{ form.jaminan.id_for_label }}">{{ form.jaminan.label }}</label>
+    {{ form.jaminan }}
+    {{ form.jaminan.errors }}
+    <small>Jaminan baru didaftarkan lewat menu admin.</small>
+
+    <div class="bilah"><button class="tombol utama">Simpan</button></div>
+  </form>
+  {% else %}
+  <p class="kartu">Tidak ada tarif pinjaman yang bisa dipilih. Tarif diatur di menu Pengaturan.</p>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

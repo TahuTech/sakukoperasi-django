@@ -1,0 +1,107 @@
+{% extends "kasir/dasar.html" %}
+{% load kasir_format %}
+{% block judul %}{% if member %}{{ member.name }}{% else %}Beranda{% endif %}{% endblock %}
+{% block isi %}
+<div class="dua-kolom">
+  <div class="utama-kolom">
+    {% if can_search %}
+    <form class="kartu cari" action="{% url 'kasir:beranda' %}" method="get" role="search">
+      <label for="q">Cari anggota</label>
+      <div>
+        <input id="q" name="q" type="search" value="{{ query }}" placeholder="Nama atau ID" autocomplete="off"
+               data-cari="{% url 'kasir:cari' %}" {% if not member %}autofocus{% endif %}>
+        <button class="tombol utama">Cari</button>
+      </div>
+      <div id="hasil" aria-live="polite">{% include "kasir/_hasil.html" %}</div>
+    </form>
+    {% else %}
+    <p class="kartu">Akun Anda belum punya hak melihat data anggota.</p>
+    {% endif %}
+
+    {% if member %}
+    <section class="anggota" aria-label="Anggota terpilih">
+      <div class="identitas">
+        <div>
+          <h1>{{ member.name }}</h1>
+          <p>{{ member.id_member }} · Mingguan {{ member.id_week }} · Bulanan {{ member.id_month }}{% if not member.is_active %} · <strong>nonaktif</strong>{% endif %}</p>
+        </div>
+        <div class="lencana">
+          {% for label, tone in badges %}<span class="{{ tone }}">{{ label }}</span>{% endfor %}
+        </div>
+      </div>
+
+      {% if penalties %}
+      <p class="pesan bahaya" role="alert">Denda belum dibayar: <strong>{{ penalties|rupiah }}</strong></p>
+      {% endif %}
+
+      <div class="tiga">
+        <article class="kartu">
+          <h2>Pokok + wajib</h2>
+          {% if mandatory %}
+            <p class="angka">{{ mandatory.saldo|rupiah }}</p>
+            {% if mandatory.tunggakan %}<p class="merah">Tunggakan {{ mandatory.tunggakan|rupiah }}</p>{% endif %}
+            {% if mandatory.tagihan_bulan_ini %}<p>Tagihan bulan ini {{ mandatory.tagihan_bulan_ini|rupiah }}</p>{% endif %}
+            {% if not mandatory.account.is_active %}<p>Akun sudah ditutup</p>{% endif %}
+          {% else %}<p class="redup">{% if perms.member.view_membersavingsaccount %}Belum ada akun simpanan{% else %}Tidak ada hak akses{% endif %}</p>{% endif %}
+        </article>
+        <article class="kartu">
+          <h2>Sukarela</h2>
+          {% if voluntary %}
+            <p class="angka">{{ voluntary_total|rupiah }}</p>
+            {% for account in voluntary %}<p>Rek. {{ account.account_number }}</p>{% endfor %}
+          {% else %}<p class="redup">{% if perms.member.view_savings %}Belum ada rekening{% else %}Tidak ada hak akses{% endif %}</p>{% endif %}
+        </article>
+        <article class="kartu">
+          <h2>Sisa pinjaman</h2>
+          {% if loans %}
+            <p class="angka">{{ loan_total|rupiah }}</p>
+            {% for loan in loans %}
+            <p {% if loan.is_late %}class="merah"{% endif %}>
+              {{ loan.get_loan_type_display }} {{ loan.number_label }}: {{ loan.remaining|rupiah }}
+              {% if loan.next_due %}<br>Jatuh tempo {{ loan.next_due|date:"j M Y" }}{% endif %}
+              {% if loan.arrears %}<br>Tunggakan angsuran {{ loan.arrears|rupiah }}{% endif %}
+            </p>
+            {% if perms.member.view_loanpenalty %}
+            {% for penalty in loan.penalty_list %}
+            <p class="merah">Denda {{ penalty.amount|rupiah }}: {{ penalty.reason }}</p>
+            {% endfor %}
+            {% endif %}
+            {% endfor %}
+          {% else %}<p class="redup">{% if loans is None %}Tidak ada hak akses{% else %}Tidak ada pinjaman{% endif %}</p>{% endif %}
+        </article>
+      </div>
+
+      <div class="aksi">
+        {% if perms.member.add_loanpayment and perms.member.view_loan %}<a class="tombol utama" href="{% url 'kasir:angsuran' member.pk %}">Bayar angsuran</a>{% endif %}
+        {% if perms.member.add_savingstransaction and perms.member.view_savings %}
+        <a class="tombol" href="{% url 'kasir:setor' member.pk %}">Setor simpanan</a>
+        <a class="tombol" href="{% url 'kasir:tarik' member.pk %}">Tarik sukarela</a>
+        {% endif %}
+        {% if perms.member.add_loan and perms.member.view_loan %}<a class="tombol" href="{% url 'kasir:pinjaman' member.pk %}">Pinjaman baru</a>{% endif %}
+      </div>
+    </section>
+    {% endif %}
+  </div>
+
+  <aside>
+    <div class="arus">
+      <div class="kartu"><h2>Uang masuk hari ini</h2><p class="angka hijau">{{ activity.money_in|rupiah }}</p></div>
+      <div class="kartu"><h2>Uang keluar hari ini</h2><p class="angka merah">{{ activity.money_out|rupiah }}</p></div>
+    </div>
+    <div class="kartu">
+      <h2>Transaksi hari ini</h2>
+      {% if not activity.complete %}<small>Angka hari ini hanya mencakup transaksi yang boleh Anda lihat.</small>{% endif %}
+      <ul class="transaksi">
+        {% for row in activity.rows %}
+        <li>
+          <span><strong>{{ row.name }}</strong><small>{{ row.kind }}{% if row.time %} · {{ row.time|time:"H:i" }}{% endif %}</small></span>
+          <span class="{% if row.incoming %}hijau{% else %}merah{% endif %}">{% if row.incoming %}+{% else %}−{% endif %} {{ row.amount|rupiah }}</span>
+        </li>
+        {% empty %}
+        <li class="redup">Belum ada transaksi.</li>
+        {% endfor %}
+      </ul>
+    </div>
+  </aside>
+</div>
+{% endblock %}

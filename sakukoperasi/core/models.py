@@ -1218,3 +1218,17 @@ class MemberSavingsAccount(models.Model):
                 product=product,
                 opened_date=self.opened_date,
             )
+
+
+class KasirSubmission(models.Model):
+    """
+    Token sekali pakai dari layar konfirmasi kasir. Disimpan dalam transaksi database yang sama dengan
+    transaksinya, sehingga satu konfirmasi tidak mungkin tercatat dua kali (klik ganda, koneksi ulang).
+    """
+
+    token = models.UUIDField(primary_key=True, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ()

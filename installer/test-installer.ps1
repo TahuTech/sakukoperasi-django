@@ -73,6 +73,24 @@ function Test-LoginPage {
     Check ($result.Content -match 'sk-card') 'login admin lewat HTTP berhasil'
 }
 
+function Test-Kasir {
+    $login = Invoke-WebRequest "$Base/" -SessionVariable kasir
+    Check ($login.Content -match 'Masuk kasir') '"/" mengarah ke halaman masuk kasir'
+    foreach ($asset in 'kasir\.[^"]*css', 'kasir\.[^"]*js') {
+        $path = [regex]::Match($login.Content, "/static/kasir/$asset").Value
+        Check ($path -and (Invoke-WebRequest "$Base$path").StatusCode -eq 200) "aset kasir tersaji ($path)"
+    }
+    $cssPath = [regex]::Match($login.Content, '/static/kasir/kasir\.[^"]*css').Value
+    $css = (Invoke-WebRequest "$Base$cssPath").Content
+    $font = [regex]::Match($css, 'fonts/[^"]+\.woff2').Value
+    Check ($font -and (Invoke-WebRequest "$Base/static/kasir/$font").StatusCode -eq 200) "font lokal tersaji ($font)"
+    $token = $kasir.Cookies.GetCookies($Base)['csrftoken'].Value
+    $form = @{ csrfmiddlewaretoken = $token; username = 'admin'; password = $Password }
+    $beranda = Invoke-WebRequest "$Base/kasir/masuk/" -Method Post -Body $form -WebSession $kasir `
+        -Headers @{ Referer = "$Base/kasir/masuk/"; Origin = $Base }
+    Check ($beranda.Content -match 'Uang masuk hari ini') 'login kasir dan beranda tampil'
+}
+
 Write-Host '--- pasang'
 Check ((Install 'pasang' @('/TASKS=autostart')) -eq 0) 'installer selesai'
 Check (Test-Path $Exe) 'program terpasang di Program Files'
@@ -91,6 +109,7 @@ $env:DEFAULT_ADMIN_PASSWORD = $Password
 $process = Start-App 'pertama'
 $env:DEFAULT_ADMIN_PASSWORD = $null
 Test-LoginPage
+Test-Kasir
 $lan = (Get-NetIPAddress -AddressFamily IPv4 |
     Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1).IPAddress
 Check ((Invoke-WebRequest "http://${lan}:8000/admin/login/").StatusCode -eq 200) "bisa dibuka lewat IP jaringan ($lan)"
@@ -117,6 +136,7 @@ Check ((FirewallRules).Count -eq 1) 'aturan firewall tidak dobel'
 
 $process = Start-App 'sesudah-update'
 Test-LoginPage
+Test-Kasir
 $headers = @{ Authorization = "Token $(Get-Token)" }
 $found = Invoke-RestMethod "$Base/api/members/?search=CI-1" -Headers $headers
 Check ($found.count -eq 1) 'data anggota tetap ada sesudah update'
