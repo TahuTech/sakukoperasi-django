@@ -467,6 +467,24 @@ class ClockTests(TempDirMixin, TestCase):
         self.assertNotContains(self.client.get('/admin/'), 'mengecek jam')
 
 
+class RedirectedOutputTests(TempDirMixin, SimpleTestCase):
+    """
+    Windows memakai cp1252 bila keluaran dialihkan ke file; teks tarif berisi "→".
+    """
+
+    def test_setup_with_cp1252_output(self):
+        env = {
+            **os.environ, 'SAKU_DATA_DIR': str(self.tmp / 'data'), 'BACKUP_DIR': str(self.tmp / 'backup'),
+            'DJANGO_SECRET_KEY': '', 'PYTHONIOENCODING': 'cp1252',
+        }
+        result = subprocess.run(
+            [sys.executable, 'lokal.py', 'setup'], cwd=settings.BASE_DIR, env=env, stdin=subprocess.DEVNULL,
+            capture_output=True, encoding='utf-8', errors='replace', timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('→', result.stdout)
+
+
 class CloseBackupTests(TempDirMixin, SimpleTestCase):
     """
     Menjalankan server sungguhan lalu menghentikannya, seperti systemd atau terminal ditutup.
