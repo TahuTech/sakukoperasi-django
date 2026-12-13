@@ -49,7 +49,10 @@ small { display: block; font-size: .8125rem; color: var(--redup); }
   background: none; color: #fff; font: inherit; cursor: pointer;
 }
 
-main { max-width: 1232px; margin: 0 auto; padding: 16px; }
+/* Footer menempel di bawah pada halaman pendek; ikut alur halaman, jadi tidak menutupi apa pun. */
+body { display: flex; flex-direction: column; min-height: 100vh; min-height: 100dvh; }
+main { width: 100%; max-width: 1232px; margin: 0 auto; padding: 16px; }
+.saku-footer { margin: auto 0 0; padding: 16px; text-align: center; font-size: .8125rem; color: var(--redup); }
 .dua-kolom { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
 .utama-kolom, aside, .anggota { display: grid; gap: 16px; }
 .kartu { background: #fff; border: 1px solid var(--garis); border-radius: var(--sudut); padding: 16px; margin: 0; }

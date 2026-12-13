@@ -363,6 +363,32 @@ class LoanFormTests(KasirTestCase):
         self.assertContains(response, 'Anggota nonaktif')
 
 
+class FooterTests(KasirTestCase):
+    """Teks footer hanya ada di saku/footer.html; semua halaman harus memuatnya tepat sekali."""
+
+    def assert_footer(self, url, status=200):
+        response = self.client.get(url)
+        self.assertContains(response, 'Dibuat oleh TahuTech', count=1, status_code=status, msg_prefix=url)
+
+    def test_kasir_admin_and_api_pages(self):
+        self.assert_footer('/kasir/')
+        for name in ('anggota', 'angsuran', 'setor', 'tarik', 'pinjaman'):
+            self.assert_footer(self.url(name))
+        for url in ('/admin/', '/admin/member/member/', '/admin/member/member/add/', '/admin/password_change/'):
+            self.assert_footer(url)
+        response = self.client.get('/api/members/', headers={'accept': 'text/html'})
+        self.assertContains(response, 'Dibuat oleh TahuTech', count=1)
+
+    def test_login_confirmation_and_denied_pages(self):
+        response = self.client.post(self.url('setor'), {'savings': str(self.voluntary.pk), 'amount': '1.000'})
+        self.assertContains(response, 'Dibuat oleh TahuTech', count=1)
+        self.client.force_login(self.user_with())
+        self.assert_footer(self.url('anggota'), status=403)
+        self.client.logout()
+        self.assert_footer('/kasir/masuk/')
+        self.assert_footer('/admin/login/')
+
+
 class OfflineAssetTests(TestCase):
     """Halaman kasir harus jalan tanpa internet, dan installer harus memuat seluruh asetnya."""
 
