@@ -225,3 +225,8 @@ def tarik(request, pk):
 @requires('member.view_member', 'member.view_loan', 'member.add_loan')
 def pinjaman(request, pk):
     return transaction_flow(request, pk, forms.LoanForm, 'kasir/pinjaman.html')
+
+
+@requires('member.view_member', 'member.view_loan', 'member.view_loanpenalty', 'member.change_loanpenalty')
+def denda(request, pk):
+    return transaction_flow(request, pk, forms.PenaltyForm, 'kasir/denda.html')

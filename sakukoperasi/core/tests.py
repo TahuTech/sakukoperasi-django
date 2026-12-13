@@ -33,6 +33,7 @@ from .models import (
     add_months,
     rupiah,
 )
+from .kasir.forms import PenaltyForm
 from .kasir.views import save_once
 from .member_savings import deposit, process_exit, summary
 from .savings_interest import calculate_interest, post_monthly_interest
@@ -556,6 +557,27 @@ class ConcurrencyTests(TransactionTestCase):
 
         self.assertEqual(errors, [])
         self.assertEqual((sorted(results), len(saved)), ([False] * 4 + [True], 1))
+
+    def test_parallel_kasir_penalty_payments_succeed_once(self):
+        member = create_member()
+        rule = LoanRule.objects.create(
+            loan_type='weekly', max_loan_amount=1_000_000, max_installments=10, interest_rate=0,
+        )
+        rate = LoanRateTable.objects.create(
+            loan_rule=rule, loan_amount=500_000, installment_count=10, installment_amount=55_000,
+        )
+        loan = Loan.objects.create(member=member, loan_rate_table=rate, loan_date=timezone.localdate())
+        penalty = LoanPenalty.objects.create(loan=loan, amount=5000, reason='Telat')
+        user = get_user_model().objects.create_user('kasir', password='x')
+        # Lima perangkat membuka konfirmasi sebelum ada yang menyimpan: token berbeda, denda sama.
+        forms = [PenaltyForm({'penalty': str(penalty.pk)}, member=member) for _ in range(5)]
+        self.assertTrue(all(form.is_valid() for form in forms))
+        results = []
+
+        errors = self.run_parallel(lambda i: results.append(save_once(uuid.uuid4(), forms[i], user)), count=5)
+
+        self.assertEqual(results, [True])
+        self.assertEqual([type(error) for error in errors], [ValidationError] * 4)
 
     def test_parallel_payments_do_not_exceed_remaining(self):
         member = create_member()

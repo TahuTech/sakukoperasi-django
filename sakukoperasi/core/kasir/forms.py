@@ -7,6 +7,7 @@ import re
 from decimal import Decimal
 
 from django import forms
+from django.db import transaction
 from django.utils import timezone
 
 from ..member_savings import deposit
@@ -14,6 +15,7 @@ from ..models import (
     Jaminan,
     Loan,
     LoanPayment,
+    LoanPenalty,
     LoanRateTable,
     MemberSavingsAccount,
     SavingsTransaction,
@@ -324,3 +326,60 @@ class LoanForm(TransactionForm):
     def done_message(self):
         return (f'Pinjaman {rupiah(self.instance.loan_amount)} untuk {self.member.name} tersimpan. '
                 f'Serahkan {rupiah(self.instance.disbursed_amount)}.')
+
+
+class PenaltyForm(TransactionForm):
+    """Tandai satu denda sebagai dibayar (penuh); hanya status pembayarannya yang berubah."""
+
+    PAID_ELSEWHERE = 'Denda ini sudah dibayar atau tidak ditemukan.'
+
+    penalty = forms.ChoiceField(
+        label='Denda', widget=forms.RadioSelect, error_messages={'invalid_choice': PAID_ELSEWHERE},
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.penalties = data.unpaid_penalties(self.member)
+        self.fields['penalty'].choices = [(str(p.pk), p.reason) for p in self.penalties]
+        if self.penalties and not self.is_bound and not self.initial:
+            self.initial = {'penalty': str(self.penalties[0].pk)}
+
+    @property
+    def selected_penalty(self):
+        return str(self['penalty'].value() or '')
+
+    def build(self, cleaned):
+        penalty = next(p for p in self.penalties if str(p.pk) == cleaned['penalty'])
+        penalty.is_paid = True
+        return penalty
+
+    def confirmation(self):
+        penalty = self.instance
+        others = sum((p.amount for p in self.penalties if p.pk != penalty.pk), data.ZERO)
+        rows = [
+            ('Pinjaman', f'{penalty.loan.get_loan_type_display()} {penalty.loan.number_label}'),
+            ('Tanggal denda', penalty.penalty_date.strftime('%d/%m/%Y')),
+            ('Alasan', penalty.reason),
+            ('Denda lain yang belum dibayar', rupiah(others)),
+        ]
+        warnings = ['Pembayaran denda tidak dapat dibatalkan.']
+        return {'title': 'Bayar denda', 'amount': penalty.amount, 'rows': rows, 'warnings': warnings}
+
+    def save(self, user):
+        with transaction.atomic():
+            # Kunci pinjaman (urutan sama dengan `LoanPenalty.save`) lalu baca ulang: model mengizinkan
+            # denda lunas disimpan lagi, yang akan menggeser tanggal bayar ke hari ini.
+            Loan.objects.select_for_update().get(pk=self.instance.loan_id)
+            penalty = LoanPenalty.objects.select_related('loan').get(pk=self.instance.pk)
+            if penalty.is_paid:
+                raise forms.ValidationError(self.PAID_ELSEWHERE)
+            penalty.is_paid = True
+            penalty.save()
+        self.instance = penalty
+        return penalty
+
+    def done_message(self):
+        message = f'Denda {rupiah(self.instance.amount)} dari {self.member.name} dibayar.'
+        if Loan.objects.filter(pk=self.instance.loan_id, status=Loan.LoanStatus.LUNAS).exists():
+            message += ' Pinjaman lunas.'
+        return message

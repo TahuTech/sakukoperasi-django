@@ -77,6 +77,7 @@
         <a class="tombol" href="{% url 'kasir:setor' member.pk %}">Setor simpanan</a>
         <a class="tombol" href="{% url 'kasir:tarik' member.pk %}">Tarik sukarela</a>
         {% endif %}
+        {% if penalties and perms.member.change_loanpenalty and perms.member.view_loanpenalty and perms.member.view_loan %}<a class="tombol" href="{% url 'kasir:denda' member.pk %}">Bayar denda</a>{% endif %}
         {% if perms.member.add_loan and perms.member.view_loan %}<a class="tombol" href="{% url 'kasir:pinjaman' member.pk %}">Pinjaman baru</a>{% endif %}
       </div>
     </section>

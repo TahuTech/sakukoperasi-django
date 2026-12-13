@@ -93,7 +93,7 @@ class AccessTests(KasirTestCase):
     def test_every_page_requires_login(self):
         self.client.logout()
         urls = [reverse('kasir:beranda'), reverse('kasir:cari')]
-        urls += [self.url(name) for name in ('anggota', 'angsuran', 'setor', 'tarik', 'pinjaman')]
+        urls += [self.url(name) for name in ('anggota', 'angsuran', 'denda', 'setor', 'tarik', 'pinjaman')]
         for url in urls:
             self.assertRedirects(self.client.get(url), f'/kasir/masuk/?next={url}')
 
@@ -113,7 +113,7 @@ class AccessTests(KasirTestCase):
         response = self.client.get(reverse('kasir:beranda'), {'q': 'budi'})
         self.assertNotContains(response, 'Budi')
         self.assertNotContains(response, '100.000')
-        for name in ('anggota', 'angsuran', 'setor', 'tarik', 'pinjaman'):
+        for name in ('anggota', 'angsuran', 'denda', 'setor', 'tarik', 'pinjaman'):
             self.assertEqual(self.client.get(self.url(name)).status_code, 403, name)
         self.assertEqual(self.client.get(reverse('kasir:cari'), {'q': 'budi'}).status_code, 403)
 
@@ -296,6 +296,89 @@ class PaymentTests(KasirTestCase):
         self.assertNotIn('token', response.context)
 
 
+class PenaltyFormTests(KasirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.loan = self.make_loan()
+        self.penalty = LoanPenalty.objects.create(loan=self.loan, amount=15000, reason='Telat minggu lalu')
+        self.data = {'penalty': str(self.penalty.pk)}
+
+    def test_button_only_when_there_is_an_unpaid_penalty(self):
+        self.assertContains(self.client.get(self.url('anggota')), self.url('denda'))
+        self.submit('denda', self.data)
+        self.assertNotContains(self.client.get(self.url('anggota')), self.url('denda'))
+        self.assertContains(self.client.get(self.url('denda')), 'Tidak ada denda')
+
+    def test_confirmation_shows_name_and_amount_and_saves_nothing(self):
+        response, token = self.review('denda', self.data)
+        for text in ('Budi Santoso', 'Rp 15.000', 'Telat minggu lalu', 'tidak dapat dibatalkan'):
+            self.assertContains(response, text)
+        self.assertIsNotNone(token)
+        self.penalty.refresh_from_db()
+        self.assertFalse(self.penalty.is_paid)
+
+    def test_pay_marks_paid_and_counts_as_money_in(self):
+        before = self.client.get('/kasir/').context['activity']['money_in']
+        self.assertContains(self.submit('denda', self.data), 'dibayar')
+        self.penalty.refresh_from_db()
+        self.assertEqual((self.penalty.is_paid, self.penalty.paid_date), (True, self.today))
+        self.assertEqual((self.penalty.amount, self.penalty.reason), (15000, 'Telat minggu lalu'))
+        activity = self.client.get('/kasir/').context['activity']
+        self.assertEqual(activity['money_in'] - before, 15000)
+        self.assertIn('Denda', [row['kind'] for row in activity['rows']])
+
+    def test_recorder_of_the_penalty_is_not_overwritten(self):
+        self.submit('denda', self.data)
+        self.penalty.refresh_from_db()
+        self.assertIsNone(self.penalty.recorded_by)
+
+    def test_same_confirmation_is_saved_once(self):
+        _, token = self.review('denda', self.data)
+        post = {**self.data, 'langkah': 'simpan', 'token': str(token)}
+        self.client.post(self.url('denda'), post)
+        self.assertContains(self.client.post(self.url('denda'), post, follow=True), 'sudah tersimpan sebelumnya')
+        self.assertEqual(KasirSubmission.objects.count(), 1)
+
+    def test_stale_confirmation_does_not_move_paid_date(self):
+        _, token = self.review('denda', self.data)
+        yesterday = self.today - timedelta(days=1)
+        LoanPenalty.objects.filter(pk=self.penalty.pk).update(is_paid=True, paid_date=yesterday)
+        response = self.client.post(self.url('denda'), {**self.data, 'langkah': 'simpan', 'token': str(token)})
+        self.assertIn('sudah dibayar', str(response.context['form'].errors))
+        self.penalty.refresh_from_db()
+        self.assertEqual(self.penalty.paid_date, yesterday)
+        self.assertEqual(KasirSubmission.objects.count(), 0)
+
+    def test_paying_last_penalty_of_repaid_loan_closes_it(self):
+        LoanPayment.objects.create(loan=self.loan, amount=1_200_000)
+        self.loan.refresh_from_db()
+        self.assertNotEqual(self.loan.status, Loan.LoanStatus.LUNAS)
+        self.assertContains(self.submit('denda', self.data), 'Pinjaman lunas')
+        self.loan.refresh_from_db()
+        self.assertEqual(self.loan.status, Loan.LoanStatus.LUNAS)
+
+    def test_other_members_penalty_cannot_be_paid(self):
+        other = Member.objects.create(id_member='A-002', name='Siti', address='x', phone_number='1')
+        response = self.client.post(self.url('denda', other), self.data)
+        self.assertNotIn('token', response.context)
+        self.penalty.refresh_from_db()
+        self.assertFalse(self.penalty.is_paid)
+
+    def test_permissions(self):
+        perms = ['view_member', 'view_loan', 'view_loanpenalty', 'change_loanpenalty']
+        for missing in perms:
+            self.client.force_login(self.user_with(*(p for p in perms if p != missing)))
+            post = {**self.data, 'langkah': 'simpan', 'token': 'a' * 32}
+            self.assertEqual(self.client.post(self.url('denda'), post).status_code, 403, missing)
+        self.penalty.refresh_from_db()
+        self.assertFalse(self.penalty.is_paid)
+        self.client.force_login(self.user_with(*perms))
+        self.assertContains(self.client.get(self.url('anggota')), self.url('denda'))
+        self.submit('denda', self.data)
+        self.penalty.refresh_from_db()
+        self.assertTrue(self.penalty.is_paid)
+
+
 class SavingsFormTests(KasirTestCase):
     def test_setor_prefills_bill_and_deposits_mandatory(self):
         pokok = self.account.sub_account('pokok')
@@ -372,7 +455,7 @@ class FooterTests(KasirTestCase):
 
     def test_kasir_admin_and_api_pages(self):
         self.assert_footer('/kasir/')
-        for name in ('anggota', 'angsuran', 'setor', 'tarik', 'pinjaman'):
+        for name in ('anggota', 'angsuran', 'denda', 'setor', 'tarik', 'pinjaman'):
             self.assert_footer(self.url(name))
         for url in ('/admin/', '/admin/member/member/', '/admin/member/member/add/', '/admin/password_change/'):
             self.assert_footer(url)

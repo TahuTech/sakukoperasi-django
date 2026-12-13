@@ -138,5 +138,13 @@ def transaction_today(savings, transaction_type, amount):
     ).exists()
 
 
+def unpaid_penalties(member):
+    return list(
+        LoanPenalty.objects.filter(loan__member=member, is_paid=False)
+        .select_related('loan')
+        .order_by('penalty_date', 'pk')
+    )
+
+
 def total_unpaid_penalties(member):
     return LoanPenalty.objects.filter(loan__member=member, is_paid=False).aggregate(total=Sum('amount'))['total'] or ZERO
