@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import unittest
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from decimal import Decimal
