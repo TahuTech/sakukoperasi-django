@@ -478,7 +478,9 @@ class RedirectedOutputTests(TempDirMixin, SimpleTestCase):
             'DJANGO_SECRET_KEY': '', 'PYTHONIOENCODING': 'cp1252',
         }
         result = subprocess.run(
-            [sys.executable, 'lokal.py', 'setup'], cwd=settings.BASE_DIR, env=env, stdin=subprocess.DEVNULL,
+            [sys.executable, 'lokal.py', 'setup'], cwd=settings.BASE_DIR, env=env,
+            # Pipa kosong, bukan DEVNULL: di Windows NUL dianggap terminal dan setup akan bertanya.
+            input='',
             capture_output=True, encoding='utf-8', errors='replace', timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
