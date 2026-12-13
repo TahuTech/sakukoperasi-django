@@ -18,7 +18,8 @@ def backfill_loan_numbers(apps, schema_editor):
 
     # Jalankan trigger FK yang tertunda agar AddConstraint berikutnya bisa ALTER TABLE
     # dalam transaksi yang sama (Postgres: "pending trigger events").
-    schema_editor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+    if schema_editor.connection.vendor == 'postgresql':
+        schema_editor.execute('SET CONSTRAINTS ALL IMMEDIATE')
 
 
 class Migration(migrations.Migration):

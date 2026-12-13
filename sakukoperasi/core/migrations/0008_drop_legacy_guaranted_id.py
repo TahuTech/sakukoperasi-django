@@ -1,5 +1,7 @@
 from django.db import migrations
 
+from ._vendor_sql import drop_guaranted_column, restore_guaranted_column
+
 
 class Migration(migrations.Migration):
 
@@ -10,20 +12,7 @@ class Migration(migrations.Migration):
     operations = [
         migrations.SeparateDatabaseAndState(
             database_operations=[
-                migrations.RunSQL(
-                    sql=(
-                        """
-                        ALTER TABLE member_member
-                        DROP COLUMN IF EXISTS guaranted_id_id;
-                        """
-                    ),
-                    reverse_sql=(
-                        """
-                        ALTER TABLE member_member
-                        ADD COLUMN IF NOT EXISTS guaranted_id_id bigint NULL;
-                        """
-                    ),
-                ),
+                drop_guaranted_column(reverse=restore_guaranted_column()),
             ],
             state_operations=[],
         ),

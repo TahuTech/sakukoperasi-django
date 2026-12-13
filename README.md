@@ -1,16 +1,34 @@
-## Run Project
+## Mode Lokal (satu PC, tanpa internet/Docker/PostgreSQL)
 
-Activate virtual environment:
+SQLite + Waitress di `0.0.0.0:8000`, diakses HP/laptop lewat WiFi yang sama.
+
+```bash
+linux/install.sh && linux/start.sh        # Windows: windows\install.bat lalu windows\start.bat
+```
+
+Panduan pemasangan, backup, restore, firewall, dan autostart: [docs/PANDUAN-PENGURUS.md](docs/PANDUAN-PENGURUS.md).
+
+Data ada di `data/` (database & SECRET_KEY) dan `backup/`; keduanya tidak masuk git.
+
+| Variabel (`.env` atau environment) | Default mode lokal | Keterangan |
+|---|---|---|
+| `DB_ENGINE` | `sqlite` | `postgresql` untuk Docker/server |
+| `BACKUP_DIR` | `backup/` | Folder tujuan backup (harus sudah ada) |
+| `DJANGO_ALLOWED_HOSTS` | `*` (lewat `lokal.py`) | Batasi alamat bila perlu |
+| `SAKU_DATA_DIR` | `data/` | Lokasi database & SECRET_KEY |
+
+`sakukoperasi/lokal.py` selalu memakai SQLite, DEBUG mati, dan cookie non-secure (HTTP), apa pun isi `.env`.
+Jangan membuka port ini ke internet.
+
+## Development
+
+Butuh virtual environment dengan `requirements-dev.txt`. Default database SQLite.
 
 ```bash
 source venv/bin/activate
-```
-
-Start server:
-
-```bash
 cd sakukoperasi
-python manage.py runserver
+DJANGO_DEBUG=true python manage.py migrate
+DJANGO_DEBUG=true python manage.py runserver
 ```
 
 ## Docker Setup (Django + PostgreSQL)
@@ -89,11 +107,10 @@ Note: `./tahu install` need root access/sudo
 
 ## PostgreSQL Configuration
 
-This project now uses PostgreSQL instead of SQLite.
-
-Set these environment variables before running the app:
+Docker memakai PostgreSQL. Di luar Docker, default-nya SQLite; untuk PostgreSQL wajib set `DB_ENGINE`:
 
 ```bash
+export DB_ENGINE=postgresql
 export DB_NAME=sakukoperasi_db
 export DB_USER=postgres
 export DB_PASSWORD=postgres
@@ -294,13 +311,18 @@ Filter per endpoint: anggota (`is_active`, `has_akun_simpanan`), jaminan (`membe
 
 ## CI & Development
 
-GitHub Actions (`.github/workflows/ci.yml`) berjalan di setiap PR dan push ke `main`: lint (ruff), `manage.py check`, cek migrasi tertinggal, seluruh test terhadap PostgreSQL 16, `check --deploy` mode production, dan build image Docker.
+GitHub Actions (`.github/workflows/ci.yml`) berjalan di setiap PR dan push ke `main`: lint (ruff), `manage.py check`, cek migrasi tertinggal, seluruh test terhadap PostgreSQL 16 dan SQLite (Linux & Windows), `check --deploy` mode production, dan build image Docker.
 
-Menjalankan hal yang sama secara lokal (dari folder `sakukoperasi/`, database PostgreSQL harus berjalan):
+Menjalankan hal yang sama secara lokal (dari folder `sakukoperasi/`):
 
 ```bash
 pip install -r requirements-dev.txt
 ruff check .
 DJANGO_DEBUG=true python manage.py makemigrations --check --dry-run
-DJANGO_DEBUG=true python manage.py test core
+DJANGO_DEBUG=true python manage.py test core --noinput                         # SQLite
+DB_ENGINE=postgresql DJANGO_DEBUG=true python manage.py test core --noinput    # PostgreSQL harus berjalan
 ```
+
+Test paralel (`ConcurrencyTests`) berjalan di kedua database. SQLite tidak mengenal `SELECT ... FOR UPDATE`
+(diabaikan Django), sehingga keamanannya bergantung pada transaksi `IMMEDIATE`: tanpa itu test paralel gagal.
+Database test SQLite sengaja berupa file, bukan `:memory:`, agar penguncian antar-thread sama dengan aslinya.
