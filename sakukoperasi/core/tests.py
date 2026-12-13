@@ -92,7 +92,7 @@ class SavingsTransactionTests(TestCase):
             savings=self.savings,
             transaction_type=DEPOSIT,
             amount=Decimal('100'),
-            transaction_date=date.today(),
+            transaction_date=timezone.localdate(),
             balance_before=Decimal('999999'),  # nilai dari klien harus diabaikan
         )
         tx.save()
