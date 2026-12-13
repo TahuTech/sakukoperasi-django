@@ -47,7 +47,16 @@ def wait_for_enter():
         pass
 
 
+def use_utf8_output():
+    # Windows memakai cp1252 bila keluaran dialihkan ke file/pipa; karakter di luar itu (mis. "→"
+    # pada tarif, atau nama anggota) akan menghentikan program.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main():
+    use_utf8_output()
     args = sys.argv[1:]
     pause = '--pause' in args
     args = [arg for arg in args if arg != '--pause']

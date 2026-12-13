@@ -482,10 +482,13 @@ class CloseBackupTests(TempDirMixin, SimpleTestCase):
         env = {
             **os.environ, 'SAKU_DATA_DIR': str(self.tmp / 'data'), 'BACKUP_DIR': str(self.tmp),
             'DJANGO_SECRET_KEY': '', 'PYTHONUNBUFFERED': '1',
+            # Seperti Windows saat keluaran dialihkan: cp1252 tidak punya karakter "→".
+            'PYTHONIOENCODING': 'cp1252',
         }
         process = subprocess.Popen(
             [sys.executable, 'lokal.py', 'start', '--host', '127.0.0.1', '--port', str(port)],
-            cwd=settings.BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cwd=settings.BASE_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            encoding='utf-8', errors='replace',
             # Windows: Ctrl+Break hanya bisa dikirim ke grup proses tersendiri.
             creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0),
         )
@@ -497,6 +500,8 @@ class CloseBackupTests(TempDirMixin, SimpleTestCase):
                 output.append(line)
                 if 'Biarkan jendela' in line:
                     break
+            else:
+                self.fail('Server tidak sempat jalan:\n' + ''.join(output))
             if change:
                 with closing(sqlite3.connect(self.tmp / 'data' / 'sakukoperasi.sqlite3', timeout=30)) as db:
                     db.execute(change)
