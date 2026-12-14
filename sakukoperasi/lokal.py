@@ -3,11 +3,14 @@
 Peluncur mode lokal (satu PC, SQLite, HTTP di WiFi). Dipakai oleh skrip di windows/ dan linux/.
 
     python lokal.py setup | start | backup | restore [file] | confirm-date
+
+Versi terpasang: SakuKoperasi.exe [perintah] [--pause]. Tanpa perintah = start.
+--pause menahan jendela setelah selesai (dipakai shortcut).
 """
 import os
 import sys
 
-from sakukoperasi.envfile import load_env_file
+from sakukoperasi.envfile import FROZEN, load_env_file
 
 COMMANDS = {
     'setup': 'setup_local', 'start': 'serve_local', 'backup': 'backup_db', 'restore': 'restore_db',
@@ -15,8 +18,8 @@ COMMANDS = {
 }
 
 
-def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
+def run(args):
+    if not args or args[0] not in COMMANDS:
         sys.exit(__doc__)
 
     load_env_file()
@@ -34,7 +37,45 @@ def main():
 
     from django.core.management import execute_from_command_line
 
-    execute_from_command_line([sys.argv[0], COMMANDS[sys.argv[1]], *sys.argv[2:]])
+    execute_from_command_line([sys.argv[0], COMMANDS[args[0]], *args[1:]])
+
+
+def wait_for_enter():
+    try:
+        input('\nTekan Enter untuk menutup jendela...')
+    except (EOFError, KeyboardInterrupt, OSError):
+        pass
+
+
+def use_utf8_output():
+    # Windows memakai cp1252 bila keluaran dialihkan ke file/pipa; karakter di luar itu (mis. "→"
+    # pada tarif, atau nama anggota) akan menghentikan program.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
+def main():
+    use_utf8_output()
+    args = sys.argv[1:]
+    pause = '--pause' in args
+    args = [arg for arg in args if arg != '--pause']
+    if not args and FROZEN:
+        args = ['start']
+
+    failed = True
+    try:
+        run(args)
+        failed = False
+    except SystemExit as exc:
+        failed = exc.code not in (None, 0)
+        raise
+    finally:
+        # Jendela yang dibuka lewat shortcut langsung tertutup, sehingga pesan error tidak sempat terbaca.
+        interactive = sys.stdin is not None and sys.stdin.isatty()
+        if interactive and (pause or (failed and FROZEN)):
+            sys.stdout.flush()
+            wait_for_enter()
 
 
 if __name__ == '__main__':

@@ -6,6 +6,10 @@ SQLite + Waitress di `0.0.0.0:8000`, diakses HP/laptop lewat WiFi yang sama.
 linux/install.sh && linux/start.sh        # Windows: windows\install.bat lalu windows\start.bat
 ```
 
+**Installer Windows** (`SakuKoperasi-Setup.exe`, sudah berisi Python): dibangun dan diuji oleh workflow
+[Installer Windows](.github/workflows/installer.yml); unduh dari bagian *Artifacts* pada run-nya.
+Data versi terpasang ada di `%ProgramData%\SakuKoperasi`.
+
 Panduan pemasangan, backup, restore, firewall, dan autostart: [docs/PANDUAN-PENGURUS.md](docs/PANDUAN-PENGURUS.md).
 
 Data ada di `data/` (database & SECRET_KEY) dan `backup/`; keduanya tidak masuk git.

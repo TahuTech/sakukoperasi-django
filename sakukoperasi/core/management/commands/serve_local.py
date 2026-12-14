@@ -5,9 +5,11 @@ from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
 from core.backup import BackupError
+from core.first_run import ensure_admin, seed_rules_if_empty
 from core.maintenance import AutoBackup, DateWatcher, daily_job, start_background, startup_maintenance
-from core.server_lock import AlreadyRunning, server_lock
+from core.server_lock import AlreadyRunning, announce_running, server_lock
 from core.shutdown import install_stop_handlers
+from sakukoperasi.envfile import FROZEN
 
 from ._local import require_sqlite
 
@@ -44,6 +46,7 @@ class Command(BaseCommand):
 
         try:
             with server_lock(settings.DATA_DIR):
+                announce_running()
                 self.serve(options['host'], options['port'])
         except (AlreadyRunning, BackupError) as exc:
             raise CommandError(str(exc)) from exc
@@ -53,7 +56,11 @@ class Command(BaseCommand):
         from waitress import create_server
 
         last_backup = startup_maintenance(self.stdout, self.style)
-        call_command('collectstatic', interactive=False, verbosity=0)
+        seed_rules_if_empty(self.stdout)
+        ensure_admin(self.stdout)
+        # Versi terpasang: file statis sudah dikumpulkan saat build, dan folder programnya hanya-baca.
+        if not FROZEN:
+            call_command('collectstatic', interactive=False, verbosity=0)
         # Dibuat setelah collectstatic karena WhiteNoise mendata file statis saat aplikasi dibuat.
         application = get_wsgi_application()
 

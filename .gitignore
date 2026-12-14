@@ -14,5 +14,10 @@ secret_key
 # Paket Python untuk install tanpa internet
 /vendor/
 
+# Hasil build installer
+/build/
+/dist/
+/test-logs/
+
 sakukoperasi/staticfiles/
 sakukoperasi/data.json
