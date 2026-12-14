@@ -95,7 +95,7 @@
       <ul class="transaksi">
         {% for row in activity.rows %}
         <li>
-          <span><strong>{{ row.name }}</strong><small>{{ row.kind }}{% if row.time %} · {{ row.time|time:"H:i" }}{% endif %}</small></span>
+          <span><strong>{{ row.name }}</strong><small>{{ row.kind }}{% if row.time %} · {{ row.time|time:"H:i" }}{% endif %}{% if row.officer %} · {{ row.officer }}{% endif %}</small></span>
           <span class="{% if row.incoming %}hijau{% else %}merah{% endif %}">{% if row.incoming %}+{% else %}−{% endif %} {{ row.amount|rupiah }}</span>
         </li>
         {% empty %}

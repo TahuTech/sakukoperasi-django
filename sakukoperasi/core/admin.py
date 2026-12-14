@@ -144,8 +144,8 @@ class LoanPenaltyInline(admin.TabularInline):
     """Denda diinput manual; hapus denda belum dibayar lewat menu Denda Pinjaman."""
     model = LoanPenalty
     extra = 0
-    fields = ('amount', 'penalty_date', 'reason', 'is_paid', 'paid_date', 'recorded_by')
-    readonly_fields = ('recorded_by',)
+    fields = ('amount', 'penalty_date', 'reason', 'is_paid', 'paid_date', 'paid_by', 'paid_at', 'recorded_by')
+    readonly_fields = ('paid_by', 'paid_at', 'recorded_by')
 
     def has_delete_permission(self, request, obj=None):
         return False
@@ -216,6 +216,8 @@ class LoanAdmin(admin.ModelAdmin):
         for instance in formset.save(commit=False):
             if instance.pk is None:
                 instance.recorded_by = request.user
+            if isinstance(instance, LoanPenalty):
+                instance.paid_by = request.user  # dipakai model hanya saat denda baru dibayar
             instance.save()
         formset.save_m2m()
 
@@ -291,11 +293,11 @@ class LoanPaymentAdmin(admin.ModelAdmin):
 
 @admin.register(LoanPenalty)
 class LoanPenaltyAdmin(admin.ModelAdmin):
-    list_display = ('loan', 'get_amount', 'penalty_date', 'is_paid', 'paid_date', 'recorded_by')
+    list_display = ('loan', 'get_amount', 'penalty_date', 'is_paid', 'paid_date', 'paid_by', 'recorded_by')
     list_filter = ('is_paid', 'penalty_date')
     search_fields = ('loan__loan_number', 'loan__member__id_member', 'loan__member__name', 'reason')
     autocomplete_fields = ('loan',)
-    readonly_fields = ('recorded_by', 'created_at')
+    readonly_fields = ('paid_by', 'paid_at', 'recorded_by', 'created_at')
 
     @admin.display(description='Jumlah')
     def get_amount(self, obj):
@@ -310,6 +312,7 @@ class LoanPenaltyAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         if not change:
             obj.recorded_by = request.user
+        obj.paid_by = request.user  # dipakai model hanya saat denda baru dibayar
         super().save_model(request, obj, form, change)
 
     def has_delete_permission(self, request, obj=None):

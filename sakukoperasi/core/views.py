@@ -122,9 +122,16 @@ class LoanPaymentViewSet(
 
 
 class LoanPenaltyViewSet(LoanRecordViewSetMixin, viewsets.ModelViewSet):
-    queryset = LoanPenalty.objects.select_related('loan', 'recorded_by')
+    queryset = LoanPenalty.objects.select_related('loan', 'recorded_by', 'paid_by')
     serializer_class = LoanPenaltySerializer
     filterset_class = LoanPenaltyFilter
+
+    # `paid_by` selalu user yang login; model hanya memakainya saat denda berubah menjadi dibayar.
+    def perform_create(self, serializer):
+        serializer.save(recorded_by=self.request.user, paid_by=self.request.user)
+
+    def perform_update(self, serializer):
+        serializer.save(paid_by=self.request.user)
 
 
 class SavingsProductViewSet(viewsets.ModelViewSet):

@@ -96,6 +96,10 @@ Transaksi harian dikerjakan di halaman kasir (`http://localhost:8000/` di PC kop
 2. Pilih **Bayar angsuran**, **Setor simpanan**, **Tarik sukarela**, **Bayar denda**, atau **Pinjaman baru**.
    Tombol **Bayar denda** muncul bila ada denda belum dibayar; satu denda dibayar penuh sekali simpan
    dan tidak dapat dibatalkan.
+
+Daftar transaksi hari ini menampilkan jam dan petugas. Untuk denda, petugas yang menerima dan jam bayar
+dicatat otomatis (dari kasir maupun admin); denda yang dibayar sebelum pembaruan ini tidak punya
+keduanya. Pencairan pinjaman tidak mencatat petugas.
 3. Tekan **Simpan**, periksa nama dan nominal di layar konfirmasi, lalu **Ya, simpan**.
 
 Menambah anggota, membuka akun/rekening simpanan, mendaftarkan jaminan, menginput denda,
