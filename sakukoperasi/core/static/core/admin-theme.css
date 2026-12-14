@@ -414,3 +414,12 @@ td.field-get_wajib_balance, td.field-get_wajib_arrears {
     font-size: 16px;
   }
 }
+
+/* Footer "Dibuat oleh" (teksnya di core/templates/saku/footer.html). */
+.saku-footer {
+  margin: 0;
+  padding: 16px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--body-quiet-color);
+}

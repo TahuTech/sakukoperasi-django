@@ -6,6 +6,9 @@ SQLite + Waitress di `0.0.0.0:8000`, diakses HP/laptop lewat WiFi yang sama.
 linux/install.sh && linux/start.sh        # Windows: windows\install.bat lalu windows\start.bat
 ```
 
+Halaman kasir ada di `/kasir/` (`/` diarahkan ke sana); administrasi tetap di `/admin/`.
+CSS, JS, dan font (Plus Jakarta Sans, lisensi OFL) disimpan di `sakukoperasi/core/static/kasir/`, tanpa CDN.
+
 **Installer Windows** (`SakuKoperasi-Setup.exe`, sudah berisi Python): dibangun dan diuji oleh workflow
 [Installer Windows](.github/workflows/installer.yml); unduh dari bagian *Artifacts* pada run-nya.
 Data versi terpasang ada di `%ProgramData%\SakuKoperasi`.

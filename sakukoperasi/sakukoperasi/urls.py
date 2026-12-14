@@ -16,6 +16,7 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from django.views.generic import RedirectView
 from rest_framework.authtoken.views import obtain_auth_token
 from rest_framework.routers import DefaultRouter
 from core.views import (
@@ -50,6 +51,8 @@ router.register(r'akun-simpanan-anggota', MemberSavingsAccountViewSet)
 router.register(r'nominal-simpanan', SavingsDueRateViewSet)
 
 urlpatterns = [
+    path('', RedirectView.as_view(pattern_name='kasir:beranda')),
+    path('kasir/', include('core.kasir.urls')),
     path('admin/', admin.site.urls),
     path('api/auth/token/', obtain_auth_token, name='api-token'),
     path('api/', include(router.urls)),

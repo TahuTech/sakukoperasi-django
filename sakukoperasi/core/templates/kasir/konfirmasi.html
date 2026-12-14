@@ -1,0 +1,23 @@
+{% extends "kasir/dasar.html" %}
+{% load kasir_format %}
+{% block judul %}Konfirmasi{% endblock %}
+{% block isi %}
+<div class="sempit">
+  <h1>Periksa sebelum simpan</h1>
+  <form method="post" class="kartu konfirmasi" data-sekali>
+    {% csrf_token %}
+    <input type="hidden" name="token" value="{{ token }}">
+    {% for name, value in form.hidden_values %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <p class="redup">{{ title }}</p>
+    <p class="nama">{{ member.name }}</p>
+    <p class="redup">{{ member.id_member }}</p>
+    <p class="nominal-besar">{{ amount|rupiah }}</p>
+    <dl>{% for label, value in rows %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>
+    {% for warning in warnings %}<p class="pesan awas" role="alert">{{ warning }}</p>{% endfor %}
+    <div class="bilah">
+      <button class="tombol" name="langkah" value="ubah">Ubah</button>
+      <button class="tombol utama" name="langkah" value="simpan">Ya, simpan</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

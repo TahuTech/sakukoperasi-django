@@ -1,0 +1,32 @@
+{% extends "kasir/dasar.html" %}
+{% load kasir_format %}
+{% block judul %}Bayar denda{% endblock %}
+{% block isi %}
+<div class="sempit">
+  {% include "kasir/_form_kepala.html" with judul="Bayar denda" %}
+  {% if form.penalties %}
+  <form method="post" class="kartu" novalidate>
+    {% csrf_token %}
+    <fieldset class="pilihan">
+      <legend>Denda yang dibayar</legend>
+      {% for penalty in form.penalties %}
+      <label>
+        <input type="radio" name="penalty" value="{{ penalty.pk }}" {% if form.selected_penalty == penalty.pk|stringformat:"d" %}checked{% endif %}>
+        <span>
+          <strong>{{ penalty.amount|rupiah }}</strong>
+          <small>{{ penalty.reason }}</small>
+          <small>{{ penalty.loan.get_loan_type_display }} {{ penalty.loan.number_label }} · {{ penalty.penalty_date|date:"j M Y" }}</small>
+        </span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    {{ form.penalty.errors }}
+
+    <div class="bilah"><button class="tombol utama">Simpan</button></div>
+  </form>
+  {% else %}
+  {{ form.penalty.errors }}
+  <p class="kartu">Tidak ada denda yang belum dibayar.</p>
+  {% endif %}
+</div>
+{% endblock %}
