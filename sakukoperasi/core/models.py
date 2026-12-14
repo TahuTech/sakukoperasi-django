@@ -630,6 +630,18 @@ class LoanPenalty(models.Model):
     reason = models.TextField(verbose_name='Alasan')
     is_paid = models.BooleanField(default=False, verbose_name='Sudah Dibayar')
     paid_date = models.DateField(null=True, blank=True, verbose_name='Tanggal Dibayar')
+    # Jejak pembayaran: diisi sekali saat denda ditandai dibayar; kosong untuk data lama.
+    # `paid_by` diisi pemanggil (kasir, admin, API) sebelum `save()`.
+    paid_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name='+',
+        verbose_name='Diterima oleh',
+    )
+    paid_at = models.DateTimeField(null=True, blank=True, editable=False, verbose_name='Waktu Dibayar')
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -654,6 +666,7 @@ class LoanPenalty(models.Model):
         return f"{self.loan.formatted_number} - Denda {rupiah(self.amount)} ({status})"
 
     def clean(self):
+        original = None
         if self._state.adding:
             if self.loan_id and self.loan.status == Loan.LoanStatus.LUNAS:
                 raise ValidationError('Pinjaman sudah lunas; denda tidak dapat ditambahkan.')
@@ -663,6 +676,16 @@ class LoanPenalty(models.Model):
                 raise ValidationError('Hanya status pembayaran denda yang dapat diubah.')
             if original.is_paid and not self.is_paid:
                 raise ValidationError('Denda yang sudah dibayar tidak dapat dibatalkan.')
+
+        if original and original.is_paid:
+            # Sudah dibayar: jejak tidak berubah, siapa pun yang menyimpan ulang.
+            self.paid_by_id, self.paid_at = original.paid_by_id, original.paid_at
+            # Simpan ulang tanpa tanggal (mis. dari layar lama) tidak boleh menggeser tanggal bayar.
+            self.paid_date = self.paid_date or original.paid_date
+        elif self.is_paid:
+            self.paid_at = timezone.now()
+        else:
+            self.paid_by_id, self.paid_at = None, None
 
         if self.is_paid and not self.paid_date:
             self.paid_date = timezone.localdate()

@@ -87,33 +87,39 @@ def today_activity(user, today=None):
     today = today or timezone.localdate()
     rows = []
 
-    def add(kind, member_name, amount, incoming, created_at=None):
-        rows.append({'kind': kind, 'name': member_name, 'amount': amount, 'incoming': incoming,
-                     'time': created_at})
+    def add(kind, member_name, amount, incoming, time=None, officer=None):
+        rows.append({
+            'kind': kind, 'name': member_name, 'amount': amount, 'incoming': incoming, 'time': time,
+            'officer': (officer.get_full_name() or officer.get_username()) if officer else '',
+        })
 
     if user.has_perm('member.view_loanpayment'):
-        for payment in LoanPayment.objects.filter(payment_date=today).select_related('loan__member'):
-            add('Angsuran', payment.loan.member.name, payment.amount, True, payment.created_at)
+        for payment in LoanPayment.objects.filter(payment_date=today).select_related('loan__member', 'recorded_by'):
+            add('Angsuran', payment.loan.member.name, payment.amount, True, payment.created_at, payment.recorded_by)
 
     if user.has_perm('member.view_savingstransaction'):
         transactions = (
             SavingsTransaction.objects.filter(transaction_date=today)
             .exclude(transaction_type=SavingsTransaction.TransactionType.INTEREST)
-            .select_related('savings__nasabah', 'savings__product')
+            .select_related('savings__nasabah', 'savings__product', 'recorded_by')
         )
         for tx in transactions:
             incoming = tx.transaction_type == SavingsTransaction.TransactionType.DEPOSIT
             label = f"{'Setor' if incoming else 'Tarik'} {tx.savings.product.name.lower()}"
-            add(label, tx.savings.nasabah.name, tx.amount, incoming, tx.created_at)
+            add(label, tx.savings.nasabah.name, tx.amount, incoming, tx.created_at, tx.recorded_by)
 
     if user.has_perm('member.view_loan'):
         for loan in Loan.objects.filter(loan_date=today).select_related('member'):
             add('Pencairan pinjaman', loan.member.name, loan.disbursed_amount, False, loan.created_at)
 
     if user.has_perm('member.view_loanpenalty'):
-        for penalty in LoanPenalty.objects.filter(is_paid=True, paid_date=today).select_related('loan__member'):
-            # Waktu bayar denda tidak dicatat; `created_at` adalah waktu denda dibuat.
-            add('Denda', penalty.loan.member.name, penalty.amount, True)
+        paid = LoanPenalty.objects.filter(is_paid=True, paid_date=today).select_related('loan__member', 'paid_by')
+        for penalty in paid:
+            # Data lama tidak punya jam; tanggal bayar yang dikoreksi di admin juga tidak cocok dengan jamnya.
+            paid_at = penalty.paid_at
+            if paid_at and timezone.localdate(paid_at) != penalty.paid_date:
+                paid_at = None
+            add('Denda', penalty.loan.member.name, penalty.amount, True, paid_at, penalty.paid_by)
 
     complete = user.has_perms([
         'member.view_loanpayment', 'member.view_savingstransaction', 'member.view_loan', 'member.view_loanpenalty',
