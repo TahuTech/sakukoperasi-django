@@ -1,0 +1,12 @@
+{% if query %}
+<ul class="hasil">
+  {% for row in results %}
+  <li><a href="{% url 'kasir:anggota' row.pk %}">
+    <strong>{{ row.name }}</strong>
+    <small>{{ row.id_member }} · Mingguan {{ row.id_week }} · Bulanan {{ row.id_month }}{% if not row.is_active %} · nonaktif{% endif %}</small>
+  </a></li>
+  {% empty %}
+  <li class="kosong">Tidak ada anggota dengan nama atau ID “{{ query }}”.</li>
+  {% endfor %}
+</ul>
+{% endif %}

@@ -1,0 +1,37 @@
+{% extends "kasir/dasar.html" %}
+{% load kasir_format %}
+{% block judul %}Tarik sukarela{% endblock %}
+{% block isi %}
+<div class="sempit">
+  {% include "kasir/_form_kepala.html" with judul="Tarik sukarela" %}
+  {% if form.accounts %}
+  <form method="post" class="kartu" novalidate>
+    {% csrf_token %}
+    <fieldset class="pilihan">
+      <legend>Rekening</legend>
+      {% for account in form.accounts %}
+      <label>
+        <input type="radio" name="savings" value="{{ account.pk }}" {% if form.selected_savings == account.pk|stringformat:"d" %}checked{% endif %}>
+        <span>
+          <strong>{{ account.account_number }}</strong>
+          <small>Saldo {{ account.balance|rupiah }} · Bisa ditarik {{ account.available|rupiah }}</small>
+        </span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    {{ form.savings.errors }}
+
+    <label for="{{ form.amount.id_for_label }}">Nominal (Rp)</label>
+    {{ form.amount }}
+    {{ form.amount.errors }}
+
+    <label for="{{ form.notes.id_for_label }}">{{ form.notes.label }}</label>
+    {{ form.notes }}
+
+    <div class="bilah"><button class="tombol utama">Simpan</button></div>
+  </form>
+  {% else %}
+  <p class="kartu">Anggota ini belum punya rekening sukarela yang bisa ditarik.</p>
+  {% endif %}
+</div>
+{% endblock %}

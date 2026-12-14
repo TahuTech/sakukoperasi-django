@@ -1,0 +1,9 @@
+{% extends "kasir/dasar.html" %}
+{% block judul %}Tidak diizinkan{% endblock %}
+{% block isi %}
+<div class="kartu sempit">
+  <h1>Tidak diizinkan</h1>
+  <p>Akun Anda tidak punya hak akses untuk halaman ini. Minta pengurus menambahkannya lewat menu pengguna.</p>
+  <a class="tombol" href="{% url 'kasir:beranda' %}">Kembali ke beranda</a>
+</div>
+{% endblock %}

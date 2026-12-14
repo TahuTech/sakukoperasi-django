@@ -1,0 +1,36 @@
+{% load static %}<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block judul %}Kasir{% endblock %} · SakuKoperasi</title>
+  <link rel="icon" href="{% static 'kasir/ikon.svg' %}" type="image/svg+xml">
+  <link rel="stylesheet" href="{% static 'kasir/kasir.css' %}">
+  <script src="{% static 'kasir/kasir.js' %}" defer></script>
+</head>
+<body>
+  {% block header %}
+  <header class="kepala">
+    <a class="merek" href="{% url 'kasir:beranda' %}"><span class="logo">SK</span><span>SakuKoperasi</span></a>
+    <nav>
+      <a href="{% url 'kasir:beranda' %}" aria-current="page">Beranda</a>
+      {% for label, url in menu %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+    </nav>
+    <div class="petugas">
+      <span><strong>{{ cashier }}</strong><small>{{ today|date:"l, j F Y" }}</small></span>
+      <form method="post" action="{% url 'kasir:keluar' %}">{% csrf_token %}<button class="keluar">Keluar</button></form>
+    </div>
+  </header>
+  {% endblock %}
+  <main>
+    {% if clock_problem %}
+    <p class="pesan bahaya" role="alert">Periksa jam PC. {{ clock_problem }}</p>
+    {% endif %}
+    {% for message in messages %}
+    <p class="pesan {% if message.tags == 'success' %}baik{% else %}awas{% endif %}" role="status">{{ message }}</p>
+    {% endfor %}
+    {% block isi %}{% endblock %}
+  </main>
+  {% include "saku/footer.html" %}
+</body>
+</html>

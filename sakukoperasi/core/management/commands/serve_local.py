@@ -70,9 +70,9 @@ class Command(BaseCommand):
             raise CommandError(f'Port {port} tidak bisa dipakai (mungkin dipakai program lain): {exc}') from exc
 
         self.stdout.write(self.style.SUCCESS('\nSakuKoperasi sudah jalan. Buka di browser:'))
-        self.stdout.write(f'  PC ini          : http://localhost:{port}/admin/')
+        self.stdout.write(f'  PC ini          : http://localhost:{port}/kasir/')
         for address in lan_addresses():
-            self.stdout.write(f'  HP/laptop (WiFi): http://{address}:{port}/admin/')
+            self.stdout.write(f'  HP/laptop (WiFi): http://{address}:{port}/kasir/')
         self.stdout.write('Biarkan jendela ini terbuka. Untuk berhenti: tekan Ctrl+C atau tutup jendela.\n')
         self.stdout.flush()
 

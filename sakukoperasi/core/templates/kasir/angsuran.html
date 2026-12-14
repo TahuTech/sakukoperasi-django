@@ -1,0 +1,44 @@
+{% extends "kasir/dasar.html" %}
+{% load kasir_format %}
+{% block judul %}Bayar angsuran{% endblock %}
+{% block isi %}
+<div class="sempit">
+  {% include "kasir/_form_kepala.html" with judul="Bayar angsuran" %}
+  {% if form.loans %}
+  <form method="post" class="kartu" novalidate>
+    {% csrf_token %}
+    <fieldset class="pilihan">
+      <legend>Pinjaman</legend>
+      {% for loan in form.loans %}
+      <label>
+        <input type="radio" name="loan" value="{{ loan.pk }}" {% if form.selected_loan_id == loan.pk|stringformat:"d" %}checked{% endif %}
+               data-angsuran="{{ loan.default_payment|stringformat:'.2f' }}" data-sisa="{{ loan.remaining|stringformat:'.2f' }}">
+        <span>
+          <strong>{{ loan.get_loan_type_display }} {{ loan.number_label }}</strong>
+          <small>Angsuran {{ loan.installment_amount|rupiah }} · Sisa {{ loan.remaining|rupiah }}{% if loan.next_due %} · Jatuh tempo {{ loan.next_due|date:"j M Y" }}{% endif %}</small>
+          {% if loan.arrears %}<small class="merah">Tunggakan angsuran {{ loan.arrears|rupiah }}</small>{% endif %}
+          {% if perms.member.view_loanpenalty %}
+          {% for penalty in loan.penalty_list %}<small class="merah">Denda belum dibayar {{ penalty.amount|rupiah }}: {{ penalty.reason }}</small>{% endfor %}
+          {% elif loan.unpaid_penalties %}<small class="merah">Denda belum dibayar {{ loan.unpaid_penalties|rupiah }}</small>{% endif %}
+        </span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    {{ form.loan.errors }}
+
+    <label for="{{ form.amount.id_for_label }}">Nominal (Rp)</label>
+    {{ form.amount }}
+    {{ form.amount.errors }}
+    <button type="button" class="tombol" data-lunasi hidden>Lunasi semua</button>
+    <p class="sisa" data-sisa-setelah hidden>Sisa setelah bayar <strong></strong></p>
+
+    <label for="{{ form.notes.id_for_label }}">{{ form.notes.label }}</label>
+    {{ form.notes }}
+
+    <div class="bilah"><button class="tombol utama">Simpan</button></div>
+  </form>
+  {% else %}
+  <p class="kartu">Tidak ada pinjaman yang masih harus diangsur.</p>
+  {% endif %}
+</div>
+{% endblock %}
