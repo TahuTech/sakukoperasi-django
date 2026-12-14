@@ -32,6 +32,7 @@ jobs:
           --health-retries 10
 
     env:
+      DB_ENGINE: postgresql
       DB_NAME: sakukoperasi_db
       DB_USER: postgres
       DB_PASSWORD: postgres
@@ -68,6 +69,32 @@ jobs:
           DJANGO_DEBUG: "false"
           DJANGO_SECRET_KEY: ci-only-secret-key-not-used-anywhere-else-0123456789
         run: python manage.py check --deploy
+
+  sqlite:
+    # Mode lokal: Linux dan Windows.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: sakukoperasi
+    env:
+      DB_ENGINE: sqlite
+      DJANGO_DEBUG: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-local.txt
+
+      - name: Tests
+        run: python manage.py test core --verbosity 2
 
   docker:
     runs-on: ubuntu-latest

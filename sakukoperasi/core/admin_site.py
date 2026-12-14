@@ -1,5 +1,7 @@
+from django.conf import settings
 from django.contrib import admin
 
+from .clock import clock_problem
 from .dashboard import build_dashboard
 
 # Pengelompokan menu admin per domain (urutan grup & model sesuai alur kerja petugas).
@@ -46,4 +48,7 @@ class SakuAdminSite(admin.AdminSite):
 
     def index(self, request, extra_context=None):
         extra_context = {**(extra_context or {}), 'dashboard_cards': build_dashboard(request.user)}
+        if settings.LOCAL_MODE:
+            # Jendela aplikasi sering diminimalkan, jadi peringatan jam juga ditampilkan di dasbor.
+            extra_context['clock_problem'] = clock_problem()
         return super().index(request, extra_context)

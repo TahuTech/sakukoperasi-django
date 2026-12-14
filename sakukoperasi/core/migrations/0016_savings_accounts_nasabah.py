@@ -43,7 +43,8 @@ def convert_member_savings(apps, schema_editor):
         savings.save(update_fields=['nasabah', 'product', 'account_number', 'opened_date'])
 
     # Jalankan trigger FK tertunda sebelum migrasi berikutnya mengubah struktur tabel.
-    schema_editor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+    if schema_editor.connection.vendor == 'postgresql':
+        schema_editor.execute('SET CONSTRAINTS ALL IMMEDIATE')
 
 
 class Migration(migrations.Migration):

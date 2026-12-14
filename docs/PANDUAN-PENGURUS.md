@@ -1,0 +1,169 @@
+# Panduan SakuKoperasi untuk Pengurus
+
+Aplikasi berjalan di **satu PC koperasi**, tanpa internet. HP dan laptop lain membukanya lewat
+**WiFi yang sama**. PC cukup dinyalakan hari Sabtu.
+
+## 1. Pemasangan (sekali saja)
+
+Kebutuhan: Windows 10 ke atas atau Linux, dan **Python 3.12 atau lebih baru**.
+
+**Windows**
+
+1. Pasang Python dari <https://www.python.org/downloads/>. Saat memasang, centang **Add python.exe to PATH**.
+2. Salin folder aplikasi ke PC, mis. `C:\SakuKoperasi`. Jangan taruh di flashdisk atau folder OneDrive.
+3. Klik dua kali `windows\install.bat`, lalu buat akun admin saat diminta.
+4. Klik kanan `windows\izinkan-firewall.bat` → **Run as administrator** (lihat bagian Firewall).
+
+**Linux** (terminal, di folder aplikasi)
+
+```bash
+linux/install.sh
+```
+
+Debian/Ubuntu mungkin perlu `sudo apt install python3-venv` lebih dulu.
+
+**Pemasangan tanpa internet.** Pemasangan mengunduh beberapa paket Python. Bila PC koperasi tidak
+pernah tersambung internet, siapkan paketnya di komputer lain yang **sistem operasi dan versi Python-nya
+sama**, dari folder aplikasi:
+
+```bash
+python -m pip download -d vendor -r sakukoperasi/requirements-local.txt
+```
+
+Salin seluruh folder aplikasi (termasuk folder `vendor`) ke PC koperasi, lalu jalankan install seperti biasa.
+
+## 2. Rutinitas hari Sabtu
+
+1. Nyalakan PC. **Periksa tanggal dan jam PC.** Tanpa internet jam tidak terkoreksi otomatis, dan tanggal
+   yang salah membuat status telat serta bunga salah hitung (transaksi bunga tidak bisa dihapus).
+2. Jalankan `windows\start.bat` (Linux: `linux/start.sh`), kecuali sudah jalan otomatis.
+3. Biarkan jendelanya terbuka selama dipakai.
+4. **Selesai bertugas: tutup aplikasi** (tekan `Ctrl+C` atau tutup jendelanya), tunggu sebentar, baru
+   matikan PC. Saat ditutup, aplikasi membuat backup bila ada perubahan.
+
+Setiap kali dijalankan, aplikasi otomatis: membuat backup, memperbarui basis data, memperbarui status
+pinjaman telat, dan memposting bunga simpanan untuk semua bulan yang terlewat (tidak akan dobel).
+
+Selama aplikasi jalan, backup otomatis juga dibuat tiap 30 menit bila ada perubahan data. Jadi bila
+listrik padam, yang tidak ikut terbackup paling banyak pekerjaan 30 menit terakhir.
+
+> Di Windows, jangan langsung *Shut down* selagi jendela aplikasi masih terbuka: tutup aplikasinya dulu,
+> supaya backup terakhir pasti terbuat.
+
+### Peringatan jam
+
+Bila muncul **PERINGATAN JAM** (di jendela aplikasi dan di dasbor), aplikasi tetap bisa dipakai tetapi
+**bunga simpanan ditahan**. Ini terjadi bila tanggal PC lebih awal dari transaksi terakhir, atau lebih
+dari 35 hari sejak terakhir dipakai.
+
+1. **Jangan input transaksi dulu.** Cek tanggal dan jam PC.
+2. Bila **salah**: betulkan, lalu tutup dan jalankan lagi aplikasinya.
+3. Bila **benar** (misalnya koperasi memang lama libur): jalankan `windows\confirm-date.bat`
+   (`linux/confirm-date.sh`) dan ketik `YA`. Bunga semua bulan yang terlewat lalu diposting.
+
+## 3. Membuka dari HP atau laptop lain
+
+1. Sambungkan HP ke **WiFi yang sama** dengan PC koperasi.
+2. Lihat alamat di jendela aplikasi pada PC, mis. `HP/laptop (WiFi): http://192.168.1.10:8000/admin/`.
+3. Ketik alamat itu di browser HP (lengkap dengan `http://`, bukan `https://`), lalu masuk.
+
+Tips:
+
+- Bila WiFi tanpa internet, HP bisa menawarkan pindah jaringan: pilih **tetap tersambung**. Bila halaman
+  tidak terbuka, matikan data seluler sebentar.
+- Alamat PC bisa berubah. Minta pengelola router mengunci alamat PC (*DHCP reservation*), lalu simpan
+  alamatnya sebagai bookmark di HP.
+
+**Keamanan.** Sambungan di WiFi ini tidak terenkripsi (HTTP). Pakai WiFi yang berpassword, jangan WiFi
+umum atau WiFi tamu, beri setiap petugas akun sendiri, dan keluar (logout) setelah selesai di HP.
+
+## 4. Backup
+
+- Otomatis: saat aplikasi dijalankan, tiap 30 menit bila ada perubahan data, dan saat ditutup.
+- Manual: jalankan `windows\backup.bat` / `linux/backup.sh` kapan saja, boleh saat aplikasi dipakai.
+- Nama file berisi tanggal dan jam: `sakukoperasi-20261212-083000.sqlite3`.
+- Disimpan **30 backup terbaru**; yang lebih lama dihapus otomatis. Backup berkala berakhiran
+  `-otomatis`, dan hanya 3 terbaru per hari yang disimpan.
+- Tanpa pengaturan, backup ada di folder `backup` di PC. **Disarankan ke flashdisk**, agar data selamat
+  bila PC rusak:
+  1. Buat folder di flashdisk, mis. `BackupKoperasi`.
+  2. Buka file `.env` di folder aplikasi dengan Notepad, isi `BACKUP_DIR`:
+     - Windows: `BACKUP_DIR=E:\BackupKoperasi`
+     - Linux: `BACKUP_DIR=/run/media/NAMA/FLASHDISK/BackupKoperasi`
+  3. Tutup dan jalankan lagi aplikasinya.
+- Bila flashdisk tidak terpasang, muncul **PERINGATAN** dan backup disimpan di PC. Pasang flashdisk, lalu
+  jalankan backup lagi.
+- File backup berisi **seluruh data anggota**. Simpan flashdisk di tempat terkunci.
+
+Di PC yang jarang dicek, sesekali buka folder backup dan pastikan ada file bertanggal Sabtu terakhir.
+
+## 5. Restore (mengembalikan data)
+
+Restore **mengganti seluruh data** dengan isi backup. Semua input setelah waktu backup itu hilang.
+
+1. **Tutup aplikasi** (tutup jendelanya). Bila memakai autostart Linux: `systemctl --user stop sakukoperasi`.
+2. Jalankan `windows\restore.bat` / `linux/restore.sh`.
+3. Pilih nomor backup, lalu ketik `YA`.
+4. Jalankan lagi aplikasinya (autostart Linux: `systemctl --user start sakukoperasi`).
+
+Data sebelum restore otomatis dibackup dengan nama berakhiran `-sebelum-restore`, jadi salah pilih masih
+bisa dibatalkan dengan restore file tersebut.
+
+Restore dari file lain: `windows\restore.bat "D:\file.sqlite3"` atau `linux/restore.sh /path/file.sqlite3`.
+
+**Pindah ke PC baru:** pasang aplikasi di PC baru, salin file backup terbaru, lalu restore. Akun dan
+password ikut kembali.
+
+## 6. Izin firewall
+
+Bila aplikasi bisa dibuka di PC tetapi tidak dari HP, biasanya firewall.
+
+**Windows**
+
+1. Pastikan WiFi berprofil **Private**: Settings → Network & Internet → Wi-Fi → nama WiFi → **Private network**.
+2. Klik kanan `windows\izinkan-firewall.bat` → **Run as administrator**.
+3. Masih gagal? Mungkin dulu pernah menekan *Cancel* pada jendela izin firewall. Buka *Windows Defender
+   Firewall with Advanced Security* → *Inbound Rules*, hapus aturan **Block** bernama *Python*.
+
+**Linux**
+
+```bash
+# Ubuntu dan turunannya (ufw)
+sudo ufw allow from 192.168.0.0/16 to any port 8000 proto tcp
+# Fedora dan turunannya (firewalld)
+sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload
+```
+
+Sesuaikan `192.168.0.0/16` bila alamat WiFi diawali `10.` (`10.0.0.0/8`).
+
+Pastikan juga router tidak mengaktifkan *AP/Client Isolation*.
+
+## 7. Jalan otomatis saat PC menyala
+
+**Windows:** klik dua kali `windows\autostart.bat`. Aplikasi jalan (jendela diminimalkan) setiap kali
+pengguna Windows itu login. Agar tanpa mengetik password, aktifkan login otomatis Windows hanya bila PC
+berada di tempat aman. Mematikan: `windows\autostart.bat off`.
+
+**Linux** (systemd):
+
+```bash
+linux/autostart.sh
+sudo loginctl enable-linger $USER   # agar jalan tanpa perlu login
+```
+
+Mematikan: `linux/autostart.sh off`.
+
+Bila folder aplikasi dipindahkan, jalankan autostart sekali lagi.
+
+## 8. Bila ada masalah
+
+| Gejala | Yang dilakukan |
+|---|---|
+| "SakuKoperasi sedang berjalan" | Aplikasi sudah aktif (cek taskbar). Tidak perlu dijalankan dua kali. |
+| "Port 8000 tidak bisa dipakai" | Program lain memakai port itu. Restart PC. |
+| HP tidak bisa membuka | Cek WiFi sama, alamat benar, `http://`, lalu bagian Firewall. |
+| "PERINGATAN: posting bunga gagal" | Aplikasi tetap bisa dipakai. Foto pesannya, hubungi pengelola. |
+| Lupa password admin | Hubungi pengelola: `python sakukoperasi/manage.py changepassword NAMA` dari venv. |
+
+**Jangan** menghapus atau menyalin manual folder `data`: di situ database dan kunci aplikasi.
+Gunakan backup dan restore.

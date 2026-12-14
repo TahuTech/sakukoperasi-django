@@ -16,6 +16,11 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.utils import get_random_secret_key
 
+from .envfile import ROOT_DIR, load_env_file, load_or_create_secret_key
+
+# File .env di root repo (opsional); environment yang sudah ada tetap menang.
+load_env_file()
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -24,15 +29,37 @@ def env_bool(name, default=False):
     return os.getenv(name, str(default)).strip().lower() in ('1', 'true', 'yes', 'on')
 
 
+def env_int(name, default):
+    return int(os.getenv(name, '').strip() or default)
+
+
 def env_list(name, default=''):
     return [item.strip() for item in os.getenv(name, default).split(',') if item.strip()]
 
+
+# 'sqlite' (default, mode lokal satu PC) atau 'postgresql' (Docker / server).
+DB_ENGINE = os.getenv('DB_ENGINE', 'sqlite').strip().lower()
+if DB_ENGINE not in ('sqlite', 'postgresql'):
+    raise ImproperlyConfigured("DB_ENGINE harus 'sqlite' atau 'postgresql'.")
+LOCAL_MODE = DB_ENGINE == 'sqlite'
+
+# Data mode lokal: database, SECRET_KEY, dan kunci proses server.
+DATA_DIR = Path(os.getenv('SAKU_DATA_DIR') or ROOT_DIR / 'data')
+# Folder backup pilihan (mis. flashdisk). Bila tidak tersedia, backup disimpan di LOCAL_BACKUP_DIR.
+LOCAL_BACKUP_DIR = ROOT_DIR / 'backup'
+BACKUP_DIR = ROOT_DIR / os.getenv('BACKUP_DIR') if os.getenv('BACKUP_DIR') else LOCAL_BACKUP_DIR
+# Backup berkala selama aplikasi jalan (menit); 0 = hanya saat start dan saat ditutup.
+BACKUP_INTERVAL_MINUTES = env_int('BACKUP_INTERVAL_MINUTES', 30)
+# PC dipakai mingguan: jeda lebih lama dari ini dianggap jam mencurigakan sampai pengurus mengonfirmasi.
+MAX_CLOCK_JUMP_DAYS = env_int('MAX_CLOCK_JUMP_DAYS', 35)
 
 # Semua konfigurasi sensitif dibaca dari environment (lihat .env.example).
 # Default aman untuk production: DEBUG mati dan SECRET_KEY wajib diisi.
 DEBUG = env_bool('DJANGO_DEBUG', False)
 
 SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', '')
+if not SECRET_KEY and LOCAL_MODE and not DEBUG:
+    SECRET_KEY = load_or_create_secret_key(DATA_DIR / 'secret_key')
 if not SECRET_KEY:
     if not DEBUG:
         raise ImproperlyConfigured('DJANGO_SECRET_KEY wajib diisi saat DJANGO_DEBUG=false.')
@@ -114,16 +141,36 @@ REST_FRAMEWORK = {
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.getenv('DB_NAME', 'sakukoperasi_db'),
-        'USER': os.getenv('DB_USER', 'postgres'),
-        'PASSWORD': os.getenv('DB_PASSWORD', 'postgres'),
-        'HOST': os.getenv('DB_HOST', 'localhost'),
-        'PORT': os.getenv('DB_PORT', '5432'),
+if LOCAL_MODE:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': DATA_DIR / 'sakukoperasi.sqlite3',
+            'OPTIONS': {
+                # Detik menunggu giliran menulis sebelum "database is locked".
+                'timeout': 30,
+                # Kunci tulis diambil di awal transaksi. SQLite tidak punya SELECT ... FOR UPDATE,
+                # jadi inilah yang mencegah dua transaksi bersamaan menimpa saldo yang sama.
+                'transaction_mode': 'IMMEDIATE',
+                # WAL: pembaca tidak terblokir penulis. FULL: data tersimpan walau PC mati mendadak.
+                'init_command': 'PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;',
+            },
+            # Test memakai file (bukan :memory:) agar WAL & penguncian antar-thread sama seperti aslinya.
+            'TEST': {'NAME': DATA_DIR / 'test_sakukoperasi.sqlite3'},
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.getenv('DB_NAME', 'sakukoperasi_db'),
+            'USER': os.getenv('DB_USER', 'postgres'),
+            'PASSWORD': os.getenv('DB_PASSWORD', 'postgres'),
+            'HOST': os.getenv('DB_HOST', 'localhost'),
+            'PORT': os.getenv('DB_PORT', '5432'),
+        }
+    }
 
 
 # Password validation
@@ -179,7 +226,8 @@ STORAGES = {
 
 # Security hardening untuk production (aktif saat DEBUG=false).
 if not DEBUG:
-    SESSION_COOKIE_SECURE = env_bool('DJANGO_SECURE_COOKIES', True)
+    # Mode lokal diakses lewat HTTP di WiFi; cookie "secure" tidak akan dikirim browser sehingga login gagal.
+    SESSION_COOKIE_SECURE = env_bool('DJANGO_SECURE_COOKIES', not LOCAL_MODE)
     CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
     SECURE_CONTENT_TYPE_NOSNIFF = True
     SECURE_REFERRER_POLICY = 'same-origin'
@@ -189,3 +237,12 @@ if not DEBUG:
     SECURE_HSTS_SECONDS = int(os.getenv('DJANGO_SECURE_HSTS_SECONDS', '0'))
     if env_bool('DJANGO_BEHIND_HTTPS_PROXY', False):
         SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+if LOCAL_MODE and not DEBUG:
+    # Tanpa ini, error server tidak tampil di jendela aplikasi saat DEBUG=false.
+    LOGGING = {
+        'version': 1,
+        'disable_existing_loggers': False,
+        'handlers': {'console': {'class': 'logging.StreamHandler'}},
+        'loggers': {'django.request': {'handlers': ['console'], 'level': 'ERROR'}},
+    }

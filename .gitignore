@@ -1,6 +1,18 @@
 **/__pycache__/
 /venv
+
+# Rahasia & pengaturan lokal
 .env
+secret_key
+
+# Database, data mode lokal, dan backup
 *.sqlite3
+*.sqlite3-*
+/data/
+/backup/
+
+# Paket Python untuk install tanpa internet
+/vendor/
+
 sakukoperasi/staticfiles/
 sakukoperasi/data.json

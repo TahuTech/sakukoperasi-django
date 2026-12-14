@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
+from core.maintenance import catch_up_interest
 from core.savings_interest import month_bounds, post_monthly_interest
 
 
@@ -11,9 +12,16 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument('--period', help='Periode YYYY-MM (default: bulan lalu).')
+        parser.add_argument('--catch-up', action='store_true', help='Posting semua bulan yang terlewat, berurutan.')
         parser.add_argument('--dry-run', action='store_true', help='Hitung saja tanpa menyimpan transaksi.')
 
     def handle(self, *args, **options):
+        if options.get('catch_up'):
+            if options['period'] or options['dry_run']:
+                raise CommandError('--catch-up tidak bisa digabung dengan --period atau --dry-run.')
+            catch_up_interest(self.stdout)
+            return
+
         today = timezone.localdate()
         if options['period']:
             try:
