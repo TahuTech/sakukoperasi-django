@@ -21,3 +21,11 @@ secret_key
 
 sakukoperasi/staticfiles/
 sakukoperasi/data.json
+
+# Impor piutang: berkas Excel & laporan berisi data anggota, jangan masuk repo
+*.xlsx
+*.xlsm
+*.xls
+laporan-impor*/
+tinjauan*.csv
+pinjaman*.csv

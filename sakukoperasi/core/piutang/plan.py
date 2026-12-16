@@ -1,0 +1,456 @@
+"""
+Rencana impor: mengubah baris Excel menjadi anggota, pinjaman, dan pembayaran, tanpa menyentuh database.
+
+Hal yang tidak pasti TIDAK ditebak: dicatat sebagai item tinjauan dengan `saran`. Item yang butuh keputusan
+harus diputuskan (kolom `keputusan` di CSV) sebelum commit; dry-run tetap jalan memakai saran.
+"""
+
+import difflib
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import ROUND_CEILING, Decimal
+
+MONTHLY_RATE = Decimal('2')  # persen per bulan, flat
+BIG_LOAN = Decimal('10000000')
+MAX_TENOR = 36
+SIMILAR_NAME = 0.86
+SAME_ADDRESS = 0.85
+ZERO = Decimal('0')
+OPENING_NOTE = 'Saldo awal hasil impor (riwayat tanpa tanggal)'
+
+
+@dataclass
+class Item:
+    code: str
+    key: str
+    rows: list
+    contracts: str
+    name: str
+    issue: str
+    suggestion: str
+    needs_decision: bool
+    allowed: str = ''
+    decision: str = ''
+    error: str = ''
+
+    @property
+    def effective(self):
+        return self.decision or self.suggestion
+
+    @property
+    def unresolved(self):
+        return self.needs_decision and (not self.decision or bool(self.error))
+
+
+class Items:
+    def __init__(self, decisions, accept_suggestions):
+        self.decisions, self.accept, self.all = decisions, accept_suggestions, []
+
+    def add(self, code, key, rows, name, issue, suggestion='', needs_decision=False, allowed=''):
+        item = Item(code, key, [r.excel_row for r in rows], ', '.join(r.raw_no for r in rows), name, issue,
+                    suggestion, needs_decision, allowed)
+        if needs_decision:
+            value = self.decisions.get(key, '').strip()
+            if value and not re.fullmatch(allowed, value):
+                item.error = f'Keputusan "{value}" tidak valid; pilihan: {allowed.replace("|", " / ")}.'
+            elif value:
+                item.decision = value
+            elif self.accept:
+                item.decision = suggestion
+        self.all.append(item)
+        return item.effective if not item.error else suggestion
+
+    def unresolved(self):
+        return [item for item in self.all if item.unresolved]
+
+
+@dataclass
+class PaymentPlan:
+    date: date
+    amount: Decimal
+    note: str
+    undated: bool = False
+    closing: bool = False
+
+
+@dataclass
+class LoanPlan:
+    row: object
+    key: str
+    loan_date: date | None = None
+    tenor: int | None = None
+    principal: Decimal = ZERO
+    total_excel: Decimal = ZERO
+    total_rule: Decimal = ZERO
+    installment: Decimal = ZERO
+    notes: str = ''
+    payments: list = field(default_factory=list)
+    excel_paid: Decimal = ZERO
+    excess: Decimal = ZERO
+    dust: Decimal = ZERO
+    closed_amount: Decimal = ZERO
+    skip_reason: str = ''
+    existing: bool = False
+    has_opening_balance: bool = False
+    final_status: str = ''
+    final_remaining: Decimal = ZERO
+
+    @property
+    def total_due(self):
+        return self.installment * (self.tenor or 0)
+
+    @property
+    def paid(self):
+        return sum((p.amount for p in self.payments), ZERO)
+
+    @property
+    def remaining(self):
+        return max(self.total_due - self.paid, ZERO)
+
+    @property
+    def creatable(self):
+        return not self.skip_reason and not self.existing
+
+
+@dataclass
+class MemberPlan:
+    name: str
+    address: str
+    loans: list
+    rows: list
+    member_id: int | None = None  # anggota yang sudah ada (impor sebagian sebelumnya)
+
+
+@dataclass
+class Plan:
+    members: list
+    loans: list  # semua LoanPlan, termasuk yang dilewati atau sudah ada
+    items: list
+    unresolved: list
+    skipped: list  # baris tanpa nomor kontrak (dari pembaca)
+    blank_rows: int
+    rows_read: int
+
+    def creatable_loans(self):
+        return [loan for member in self.members for loan in member.loans]
+
+
+class _Groups:
+    def __init__(self, ids):
+        self.parent = {i: i for i in ids}
+
+    def find(self, i):
+        while self.parent[i] != i:
+            self.parent[i] = self.parent[self.parent[i]]
+            i = self.parent[i]
+        return i
+
+    def union(self, a, b):
+        self.parent[self.find(a)] = self.find(b)
+
+
+def _money(value):
+    return f'Rp {value:,.0f}'.replace(',', '.')
+
+
+def _compatible_address(a, b):
+    if not a or not b:
+        return a == b
+    return a == b or a in b or b in a or difflib.SequenceMatcher(None, a, b).ratio() >= SAME_ADDRESS
+
+
+def build_plan(sheet, existing_keys, decisions, today, accept_suggestions=False):
+    items = Items(decisions or {}, accept_suggestions)
+    loans = _select_rows(sheet.rows, existing_keys, items, today)
+    for loan in loans:
+        if not loan.skip_reason:
+            _plan_payments(loan, items, today)
+    active = [loan for loan in loans if not loan.skip_reason]
+    groups = _group(active, items)
+    members = _assemble(groups, items, existing_keys)
+    return Plan(
+        members=members, loans=loans, items=items.all, unresolved=items.unresolved(), skipped=sheet.skipped,
+        blank_rows=sheet.blank_rows, rows_read=len(sheet.rows),
+    )
+
+
+# --- 1. baris → pinjaman ---------------------------------------------------------------------------------
+
+def _select_rows(rows, existing_keys, items, today):
+    by_key = {}
+    for row in rows:
+        by_key.setdefault(row.key, []).append(row)
+
+    keys = {}  # excel_row → kunci simpan
+    skip = {}  # excel_row → alasan dilewati
+    for key, same in by_key.items():
+        if len(same) < 2:
+            keys[same[0].excel_row] = key
+            continue
+        identical = len({(r.name_norm, r.loan_date, r.principal) for r in same}) == 1
+        choice = items.add(
+            'nomor-ganda', f'ganda:{key}', same, same[0].name,
+            f'Nomor kontrak {key} muncul {len(same)}x (baris {", ".join(str(r.excel_row) for r in same)}).',
+            'lewati-kedua' if identical else 'beda-kontrak', True, r'beda-kontrak|lewati-kedua|lewati-pertama',
+        )
+        for index, row in enumerate(same):
+            if choice == 'beda-kontrak':
+                keys[row.excel_row] = key if index == 0 else f'{key}-{index + 1}'
+            elif (choice == 'lewati-kedua' and index) or (choice == 'lewati-pertama' and index < len(same) - 1):
+                skip[row.excel_row] = f'Nomor ganda {key} dilewati'
+                keys[row.excel_row] = key
+            else:
+                keys[row.excel_row] = key
+
+    loans = []
+    for row in rows:
+        loan = LoanPlan(row=row, key=keys[row.excel_row], tenor=row.tenor, loan_date=row.loan_date,
+                        principal=row.principal or ZERO)
+        loan.skip_reason = skip.get(row.excel_row, '')
+        if not loan.skip_reason:
+            _check_row(loan, items)
+        loan.existing = not loan.skip_reason and loan.key in existing_keys  # existing_keys: kunci → id anggota
+        loans.append(loan)
+    return loans
+
+
+def _check_row(loan, items):
+    row = loan.row
+    if not row.principal or row.principal <= 0:
+        loan.skip_reason = 'Pinjaman kosong/0'
+        return
+    if not row.name_norm:
+        choice = items.add('nama-kosong', f'nama:{row.excel_row}', [row], '', 'Nama kosong.', 'lewati', True, r'lewati|.+')
+        if choice == 'lewati':
+            loan.skip_reason = 'Nama kosong'
+            return
+        row.name, row.name_norm = choice, re.sub(r'\s+', ' ', choice.lower()).strip()
+    if loan.tenor is None:
+        choice = items.add('tenor-kosong', f'tenor:{row.excel_row}', [row], row.name,
+                           'Tenor kosong atau bukan angka.', 'lewati', True, r'lewati|\d{1,2}')
+        if choice == 'lewati' or not int(choice):
+            loan.skip_reason = 'Tenor kosong'
+            return
+        loan.tenor = int(choice)
+    if loan.loan_date is None:
+        choice = items.add('tanggal-pinjam', f'tglpinjam:{row.excel_row}', [row], row.name,
+                           f'Tanggal pinjam tidak terbaca ("{row.loan_date_text}").', 'lewati', True,
+                           r'lewati|\d{4}-\d{2}-\d{2}')
+        try:
+            loan.loan_date = date.fromisoformat(choice)
+        except ValueError:
+            loan.skip_reason = 'Tanggal pinjam tidak terbaca'
+            return
+    elif row.loan_date_text:
+        items.add('tanggal-teks', f'tgltext:{row.excel_row}', [row], row.name,
+                  f'Tanggal pinjam bertipe teks "{row.loan_date_text}" dibaca sebagai {loan.loan_date:%d/%m/%Y}.')
+    if loan.principal > BIG_LOAN or loan.tenor > MAX_TENOR:
+        choice = items.add('pinjaman-janggal', f'janggal:{row.excel_row}', [row], row.name,
+                           f'Pinjaman {_money(loan.principal)} tenor {loan.tenor} bulan tidak lazim.',
+                           'lewati', True, r'terima|lewati')
+        if choice != 'terima':
+            loan.skip_reason = 'Pinjaman janggal dilewati'
+            return
+
+    rule_total = loan.principal * (100 + loan.tenor * MONTHLY_RATE) / 100
+    loan.total_rule = rule_total
+    loan.total_excel = row.total if row.total and row.total > 0 else rule_total
+    if row.total_cached_missing:
+        items.add('total-hitung', f'totalhitung:{row.excel_row}', [row], row.name,
+                  f'Kolom total kosong (rumus belum dihitung); dihitung {_money(rule_total)} dengan rumus 2% flat.')
+    elif abs(loan.total_excel - rule_total) > 1:
+        items.add('total-beda', f'totalbeda:{row.excel_row}', [row], row.name,
+                  f'Total Excel {_money(loan.total_excel)} berbeda dari rumus 2% flat ({_money(rule_total)}); '
+                  'memakai total Excel.')
+    loan.installment = (loan.total_excel / loan.tenor).to_integral_value(rounding=ROUND_CEILING)
+
+    notes = [row.note] if row.note else []
+    if row.paren_note:
+        notes.append(f'Keterangan di nama: {row.paren_note}')
+    loan.notes = '; '.join(notes)
+    if row.fine:
+        items.add('denda', f'denda:{row.excel_row}', [row], row.name,
+                  f'Denda {_money(row.fine)} di Excel tidak diimpor; input manual bila memang berlaku.')
+
+
+# --- 2. pembayaran ---------------------------------------------------------------------------------------
+
+def _plan_payments(loan, items, today):
+    row = loan.row
+    undated, dated = ZERO, []
+    for cell in row.payments:
+        pay_date, note = None, f'Impor Excel p{cell.column}' + (f': {cell.comment.extra}' if cell.comment.extra else '')
+        if cell.comment.kind == 'date' and loan.loan_date <= cell.comment.date <= today:
+            pay_date = cell.comment.date
+        elif cell.comment.kind != 'none':
+            if cell.comment.kind == 'date':
+                issue = (f'Tanggal bayar {cell.comment.date:%d/%m/%Y} di luar rentang (pinjaman '
+                         f'{loan.loan_date:%d/%m/%Y} sampai hari ini).')
+            else:
+                issue = f'Komentar tanggal bayar tidak jelas: "{cell.comment.body}".'
+            choice = items.add('tanggal-bayar', f'bayar:{row.excel_row}:p{cell.column}', [row], row.name,
+                               f'p{cell.column} {_money(cell.amount)}: {issue}', 'saldo-awal', True,
+                               r'saldo-awal|\d{4}-\d{2}-\d{2}')
+            try:
+                chosen = date.fromisoformat(choice)
+            except ValueError:
+                chosen = None
+            if chosen and loan.loan_date <= chosen <= today:
+                pay_date = chosen
+        if pay_date:
+            dated.append(PaymentPlan(pay_date, cell.amount, note))
+        else:
+            undated += cell.amount
+        loan.excel_paid += cell.amount
+
+    sequence = ([PaymentPlan(loan.loan_date, undated, OPENING_NOTE, undated=True)] if undated else [])
+    sequence += sorted(dated, key=lambda p: p.date)
+    loan.has_opening_balance = bool(undated)
+
+    room = loan.total_due
+    for payment in sequence:
+        if payment.amount > room:
+            loan.excess += payment.amount - max(room, ZERO)
+            payment.amount = max(room, ZERO)
+        room -= payment.amount
+    loan.payments = [p for p in sequence if p.amount > 0]
+
+    # Lunas di Excel, tetapi pembulatan angsuran ke atas menyisakan beberapa rupiah: tutup di pembayaran terakhir.
+    if loan.payments and loan.total_excel <= loan.excel_paid and loan.paid < loan.total_due:
+        loan.dust = loan.total_due - loan.paid
+        loan.payments[-1].amount += loan.dust
+        loan.payments[-1].note += f' (+{_money(loan.dust)} pembulatan angsuran)'
+
+
+# --- 3. anggota ------------------------------------------------------------------------------------------
+
+def _group(loans, items):
+    rows = {loan.row.excel_row: loan for loan in loans}
+    groups = _Groups(rows)
+    by_name = {}
+    for loan in loans:
+        by_name.setdefault(loan.row.name_norm, []).append(loan)
+
+    # Nama sama dan alamat cocok: orang yang sama.
+    for same in by_name.values():
+        for i, a in enumerate(same):
+            for b in same[i + 1:]:
+                if _compatible_address(a.row.address_norm, b.row.address_norm):
+                    groups.union(a.row.excel_row, b.row.excel_row)
+
+    # Rujukan kurung: nomor kontrak lama milik orang yang sama.
+    by_contract, mentions = {}, {}
+    for loan in loans:
+        by_contract.setdefault(loan.row.key, []).append(loan)
+        for ref in loan.row.refs:
+            mentions.setdefault(ref, []).append(loan)
+    links = []
+    for ref, mentioning in mentions.items():
+        for loan in mentioning:
+            links += [(loan, target, ref) for target in by_contract.get(ref, []) if target is not loan]
+        links += [(a, b, ref) for i, a in enumerate(mentioning) for b in mentioning[i + 1:]]
+    seen = set()
+    for a, b, ref in links:
+        pair = tuple(sorted((a.row.excel_row, b.row.excel_row)))
+        if pair in seen or groups.find(pair[0]) == groups.find(pair[1]):
+            continue
+        seen.add(pair)
+        if a.row.name_norm == b.row.name_norm:
+            groups.union(*pair)
+            continue
+        close = a.row.name_norm.startswith(b.row.name_norm) or b.row.name_norm.startswith(a.row.name_norm)
+        choice = items.add(
+            'rujukan-beda-nama', f'rujukan:{a.key}~{b.key}', [a.row, b.row], a.row.name,
+            f'Rujukan kurung ({ref}) menghubungkan "{a.row.name}" (baris {a.row.excel_row}) dengan '
+            f'"{b.row.name}" (baris {b.row.excel_row}).', 'gabung' if close else 'pisah', True, r'gabung|pisah',
+        )
+        if choice == 'gabung':
+            groups.union(*pair)
+
+    # Nama sama tetapi alamat berbeda: bisa orang berbeda (mis. nama desa) atau orang yang pindah.
+    for name, same in by_name.items():
+        roots = {groups.find(loan.row.excel_row) for loan in same}
+        if len(roots) < 2:
+            continue
+        addresses = sorted({loan.row.address for loan in same})
+        choice = items.add(
+            'alamat-beda', f'alamat:{name}', [loan.row for loan in same], same[0].row.name,
+            f'{len(same)} kontrak bernama sama dengan {len(roots)} kelompok alamat berbeda, mis. '
+            + ' / '.join(f'"{a}"' for a in addresses[:3]) + '.',
+            'pisah', True, r'gabung|pisah',
+        )
+        if choice == 'gabung':
+            for loan in same[1:]:
+                groups.union(same[0].row.excel_row, loan.row.excel_row)
+
+    # Nama mirip (salah ketik?) yang tidak terhubung.
+    names = sorted(by_name)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if abs(len(a) - len(b)) > 3 or difflib.SequenceMatcher(None, a, b).ratio() < SIMILAR_NAME:
+                continue
+            roots_a = {groups.find(loan.row.excel_row) for loan in by_name[a]}
+            if roots_a & {groups.find(loan.row.excel_row) for loan in by_name[b]}:
+                continue
+            both = by_name[a] + by_name[b]
+            choice = items.add(
+                'nama-mirip', f'mirip:{a}|{b}', [loan.row for loan in both], by_name[a][0].row.name,
+                f'Nama mirip dan tidak ada rujukan: "{by_name[a][0].row.name}" dan "{by_name[b][0].row.name}".',
+                'pisah', True, r'gabung|pisah',
+            )
+            if choice == 'gabung':
+                for loan in both[1:]:
+                    groups.union(both[0].row.excel_row, loan.row.excel_row)
+
+    clusters = {}
+    for loan in loans:
+        clusters.setdefault(groups.find(loan.row.excel_row), []).append(loan)
+    ordered = [sorted(c, key=lambda loan: (loan.loan_date, loan.row.excel_row)) for c in clusters.values()]
+    return sorted(ordered, key=lambda c: c[0].row.excel_row)
+
+
+def _assemble(groups, items, existing_keys):
+    members = []
+    for group in groups:
+        _resolve_overlap(group, items)
+        creatable = [loan for loan in group if loan.creatable]
+        if not creatable:
+            continue
+        latest = max(group, key=lambda loan: (loan.loan_date, loan.row.excel_row)).row
+        known = {existing_keys[loan.key] for loan in group if loan.existing}
+        members.append(MemberPlan(
+            latest.name, latest.address, creatable, [loan.row.excel_row for loan in group],
+            member_id=min(known) if known else None,
+        ))
+    return members
+
+
+def _resolve_overlap(group, items):
+    """
+    Database hanya mengizinkan satu pinjaman bulanan belum lunas per anggota, dan pinjaman dibuat berurutan:
+    setiap kontrak yang sudah punya kontrak lebih baru harus sudah lunas. Yang belum, perlu keputusan.
+    """
+    live = [loan for loan in group if not loan.skip_reason]
+    older_open = [loan for loan in live[:-1] if loan.creatable and loan.remaining > 0]
+    if not older_open:
+        return
+    newest = live[-1]
+    detail = ', '.join(f'{loan.key} (sisa {_money(loan.remaining)})' for loan in older_open)
+    choice = items.add(
+        'tumpang-tindih', 'tumpang:' + '+'.join(sorted(loan.key for loan in older_open)),
+        [loan.row for loan in older_open] + [newest.row], group[0].row.name,
+        f'Kontrak lama masih bersisa padahal sudah ada kontrak lebih baru ({newest.key}) untuk orang yang sama: '
+        f'{detail}. Aplikasi hanya mengizinkan satu pinjaman bulanan berjalan per anggota.',
+        'tutup-lama', True, r'tutup-lama|lewati-lama',
+    )
+    for loan in older_open:
+        if choice == 'lewati-lama':
+            loan.skip_reason = f'Kontrak lama dilewati (tumpang tindih dengan {newest.key})'
+            continue
+        later = next(other for other in live if (other.loan_date, other.row.excel_row) > (loan.loan_date, loan.row.excel_row))
+        loan.closed_amount = loan.remaining
+        loan.payments.append(PaymentPlan(
+            later.loan_date, loan.remaining,
+            f'Ditutup saat impor: sisa dianggap lunas lewat kontrak {later.key} (bukan uang masuk)', closing=True,
+        ))

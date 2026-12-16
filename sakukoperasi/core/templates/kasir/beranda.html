@@ -57,7 +57,7 @@
             <p class="angka">{{ loan_total|rupiah }}</p>
             {% for loan in loans %}
             <p {% if loan.is_late %}class="merah"{% endif %}>
-              {{ loan.get_loan_type_display }} {{ loan.number_label }}: {{ loan.remaining|rupiah }}
+              {{ loan.get_loan_type_display }} {{ loan.number_label }}{% if loan.legacy_contract_no %} (kontrak lama {{ loan.legacy_contract_no }}){% endif %}: {{ loan.remaining|rupiah }}
               {% if loan.next_due %}<br>Jatuh tempo {{ loan.next_due|date:"j M Y" }}{% endif %}
               {% if loan.arrears %}<br>Tunggakan angsuran {{ loan.arrears|rupiah }}{% endif %}
             </p>
