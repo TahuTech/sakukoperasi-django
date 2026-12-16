@@ -142,6 +142,18 @@ $found = Invoke-RestMethod "$Base/api/members/?search=CI-1" -Headers $headers
 Check ($found.count -eq 1) 'data anggota tetap ada sesudah update'
 Stop-App $process
 
+Write-Host '--- impor Excel dari program terpasang (membuktikan openpyxl ikut terpasang)'
+$xlsx = Join-Path $env:TEMP 'impor-uji.xlsx'
+$script = "import openpyxl; wb = openpyxl.Workbook(); wb.active.title = 'Sekarang (2)'; ws = wb.active; " +
+    "ws.append(['no anggota', 'tanggal', 'alamat', 'nama', 'cicilan', 'pinjaman', 'bunga', 'total'] + ['p%d' % i for i in range(1, 13)]); " +
+    "import datetime; ws.append([9001, datetime.datetime(2024, 1, 1), 'Dusun Uji', 'Uji Impor', 6, 600000, None, 672000]); wb.save(r'$xlsx')"
+python -c $script
+Check ($LASTEXITCODE -eq 0) 'berkas Excel uji dibuat'
+$report = Join-Path $env:TEMP 'impor-uji-laporan'
+$null | & $Exe impor-piutang $xlsx --dry-run --keluaran $report
+Check ($LASTEXITCODE -eq 0) 'perintah impor-piutang (dry-run) berhasil'
+Check (Test-Path (Join-Path $report 'laporan.txt')) 'laporan impor dibuat'
+
 Write-Host '--- backup dan restore dari program terpasang'
 $null | & $Exe backup
 Check ($LASTEXITCODE -eq 0) 'perintah backup berhasil'

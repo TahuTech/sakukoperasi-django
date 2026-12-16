@@ -75,7 +75,7 @@ class BaseLoanViewSet(viewsets.ModelViewSet):
     loan_type = None
     serializer_class = LoanSerializer
     filterset_class = LoanFilter
-    search_fields = ('loan_number', 'member__id_member', 'member__name')
+    search_fields = ('loan_number', 'legacy_contract_no', 'member__id_member', 'member__name')
     ordering_fields = ('loan_date', 'loan_number', 'status', 'created_at')
 
     def get_queryset(self):

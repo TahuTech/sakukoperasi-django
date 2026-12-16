@@ -115,6 +115,34 @@ centang itu hanya untuk yang boleh membuka admin (menu Anggota, Laporan, Pengatu
 | Melihat denda | view loan penalty |
 | Melihat transaksi hari ini | view loan payment, view savings transaction, view loan, view loan penalty |
 
+### Impor piutang dari Excel (sekali jalan, oleh pengurus teknis)
+
+Memindahkan berkas `piutang bulanan.xlsx` (sheet "Sekarang (2)") ke aplikasi. Berkas Excel dan laporannya berisi
+data anggota: **jangan dimasukkan ke repo/GitHub** (sudah diabaikan oleh `.gitignore`).
+
+```
+SakuKoperasi.exe impor-piutang "piutang bulanan.xlsx" --dry-run --keluaran laporan-impor
+```
+
+(Tanpa installer: `python sakukoperasi/lokal.py impor-piutang ...`. Di bawah, perintah ditulis singkat sebagai
+`impor-piutang`.)
+
+1. **Dry-run** tidak menyimpan apa pun. Hasilnya `laporan.txt` (jumlah anggota/pinjaman/pembayaran, sisa tagihan per
+   tahun, penyesuaian, pinjaman telat), `tinjauan.csv` (hal yang perlu diputuskan), dan `pinjaman.csv` (per kontrak).
+2. Buka `tinjauan.csv`. Untuk baris "perlu_keputusan = ya" (nomor ganda, nama sama beda alamat, nama mirip, tanggal
+   bayar tidak jelas, kontrak lama yang masih bersisa padahal ada kontrak baru, dsb.) isi kolom `keputusan` dengan salah
+   satu `pilihan`. Kolom `saran` adalah tindakan bila Anda tidak memutuskan.
+3. Jalankan ulang dry-run dengan `--keputusan tinjauan.csv` sampai laporan menyatakan "Siap di-commit".
+4. `impor-piutang "piutang bulanan.xlsx" --commit --keputusan tinjauan.csv`: backup otomatis dibuat
+   dulu (SQLite; di PostgreSQL buat dengan `pg_dump` lalu tambah `--sudah-backup`), lalu semua masuk dalam **satu
+   transaksi**. Bila masih ada item belum diputuskan atau ada kesalahan, tidak ada data yang masuk. Mengulang perintah
+   aman: kontrak yang sudah masuk (dikenali dari nomor kontrak lama) dilewati.
+
+Catatan: nomor di kolom A adalah **nomor kontrak**, disimpan di pinjaman sebagai "Nomor Kontrak Lama" dan bisa dicari di
+kasir/admin. Anggota baru diberi ID `IMP-0001`, dst., telepon kosong. Denda (kolom Y) tidak diimpor, hanya dilaporkan.
+Simpanan tidak dibuat. Status pinjaman dihitung aturan aplikasi seperti biasa (total dibayar dibanding angsuran jatuh
+tempo): pinjaman yang masih bersisa lewat jatuh tempo akan berstatus telat walau riwayat bayarnya tanpa tanggal.
+
 ## 3. Membuka dari HP atau laptop lain
 
 1. Sambungkan HP ke **WiFi yang sama** dengan PC koperasi.

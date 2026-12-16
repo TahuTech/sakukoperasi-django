@@ -163,11 +163,11 @@ class LoanAdmin(admin.ModelAdmin):
         'get_remaining',
     )
     list_filter = ('loan_type', 'status', 'loan_date')
-    search_fields = ('member__id_member', 'member__name', 'loan_number', 'jaminan__id')
+    search_fields = ('member__id_member', 'member__name', 'loan_number', 'legacy_contract_no', 'jaminan__id')
     autocomplete_fields = ('member', 'loan_rate_table', 'jaminan')
     inlines = (LoanPaymentInline, LoanPenaltyInline)
     readonly_fields = (
-        'loan_number', 'sequence', 'loan_type', 'status',
+        'loan_number', 'sequence', 'loan_type', 'status', 'legacy_contract_no',
         'get_loan_amount', 'get_admin_fee', 'get_disbursed_amount', 'installment_duration',
         'get_installment_amount', 'get_total_due', 'get_total_paid', 'get_remaining',
         'get_unpaid_penalties', 'created_at', 'updated_at',
@@ -182,7 +182,7 @@ class LoanAdmin(admin.ModelAdmin):
             ),
         }),
         ('Informasi Pinjaman', {
-            'fields': ('loan_number', 'sequence', 'loan_type', 'loan_date', 'status'),
+            'fields': ('loan_number', 'sequence', 'loan_type', 'legacy_contract_no', 'loan_date', 'status', 'notes'),
             'description': 'Nomor pinjaman otomatis: ID Mingguan anggota (mingguan) atau ID Bulanan anggota (bulanan).',
         }),
         ('Nilai Dari Tarif', {

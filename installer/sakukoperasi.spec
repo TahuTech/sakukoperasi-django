@@ -13,7 +13,8 @@ if not (SOURCE / 'staticfiles' / 'staticfiles.json').is_file():
 
 # Django memuat modul lewat nama (string), jadi tidak terdeteksi otomatis: kumpulkan seluruhnya.
 hiddenimports = []
-for package in ('django', 'rest_framework', 'django_filters', 'whitenoise', 'waitress', 'sakukoperasi', 'core', 'tzdata'):
+for package in ('django', 'rest_framework', 'django_filters', 'whitenoise', 'waitress', 'sakukoperasi', 'core', 'tzdata',
+                'openpyxl', 'et_xmlfile'):
     hiddenimports += collect_submodules(
         package,
         # Test dan backend database yang tidak dipakai tidak ikut.
@@ -21,7 +22,7 @@ for package in ('django', 'rest_framework', 'django_filters', 'whitenoise', 'wai
     )
 
 datas = []
-for package in ('django', 'rest_framework', 'django_filters', 'tzdata'):
+for package in ('django', 'rest_framework', 'django_filters', 'tzdata', 'openpyxl'):
     datas += collect_data_files(package)
 datas += [
     (str(SOURCE / 'core' / 'templates'), 'core/templates'),
