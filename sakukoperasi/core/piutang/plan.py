@@ -281,11 +281,11 @@ def _plan_payments(loan, items, today):
     undated, dated = ZERO, []
     for cell in row.payments:
         pay_date, note = None, f'Impor Excel p{cell.column}' + (f': {cell.comment.extra}' if cell.comment.extra else '')
-        if cell.comment.kind == 'date' and loan.loan_date <= cell.comment.date <= today:
-            pay_date = cell.comment.date
+        if cell.comment.kind == 'date' and loan.loan_date <= cell.comment.when <= today:
+            pay_date = cell.comment.when
         elif cell.comment.kind != 'none':
             if cell.comment.kind == 'date':
-                issue = (f'Tanggal bayar {cell.comment.date:%d/%m/%Y} di luar rentang (pinjaman '
+                issue = (f'Tanggal bayar {cell.comment.when:%d/%m/%Y} di luar rentang (pinjaman '
                          f'{loan.loan_date:%d/%m/%Y} sampai hari ini).')
             else:
                 issue = f'Komentar tanggal bayar tidak jelas: "{cell.comment.body}".'

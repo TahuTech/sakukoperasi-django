@@ -84,7 +84,7 @@ class DateParsingTests(TestCase):
         }
         for text, expected in cases.items():
             result = parse_comment(text)
-            self.assertEqual((result.kind, result.date), ('date', expected), text)
+            self.assertEqual((result.kind, result.when), ('date', expected), text)
 
     def test_keterangan_ikut_tersimpan_tetapi_nama_pengisi_tidak(self):
         self.assertEqual(parse_comment('Administrator:\n21 Mei 2024').extra, '')

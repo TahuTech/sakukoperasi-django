@@ -66,7 +66,7 @@ def find_dates(text):
 @dataclass(frozen=True)
 class Comment:
     kind: str  # 'none' | 'date' | 'unclear'
-    date: date | None = None
+    when: date | None = None
     extra: str = ''  # isi komentar selain tanggal (mis. "Pelunasan"), untuk catatan pembayaran
     body: str = ''
 
