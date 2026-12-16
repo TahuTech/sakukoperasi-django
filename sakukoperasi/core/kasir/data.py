@@ -22,7 +22,9 @@ def search_members(query):
     match = Q(name__icontains=query) | Q(id_member__icontains=query)
     if query.isdigit():
         match |= Q(id_week=query.zfill(3)) | Q(id_month=query.zfill(4))
-    return list(Member.objects.filter(match).order_by('-is_active', 'name', 'id_member')[:SEARCH_LIMIT])
+    # Nomor kontrak di Excel lama ("1237 A" sama dengan "1237A").
+    match |= Q(loans__legacy_contract_no=''.join(query.split()).upper())
+    return list(Member.objects.filter(match).distinct().order_by('-is_active', 'name', 'id_member')[:SEARCH_LIMIT])
 
 
 def open_loans(member, today=None):

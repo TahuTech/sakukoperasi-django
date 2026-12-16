@@ -3,6 +3,7 @@
 Peluncur mode lokal (satu PC, SQLite, HTTP di WiFi). Dipakai oleh skrip di windows/ dan linux/.
 
     python lokal.py setup | start | backup | restore [file] | confirm-date
+    python lokal.py impor-piutang berkas.xlsx --dry-run | --commit   (lihat panduan)
 
 Versi terpasang: SakuKoperasi.exe [perintah] [--pause]. Tanpa perintah = start.
 --pause menahan jendela setelah selesai (dipakai shortcut).
@@ -14,7 +15,7 @@ from sakukoperasi.envfile import FROZEN, load_env_file
 
 COMMANDS = {
     'setup': 'setup_local', 'start': 'serve_local', 'backup': 'backup_db', 'restore': 'restore_db',
-    'confirm-date': 'confirm_date',
+    'confirm-date': 'confirm_date', 'impor-piutang': 'import_piutang',
 }
 
 

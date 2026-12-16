@@ -318,12 +318,26 @@ class Loan(models.Model):
         related_name='loans',
         verbose_name='Nomor Anggota',
     )
+    # Kosong hanya untuk pinjaman hasil impor (nilainya dari Excel, bukan dari tabel tarif).
+    # Pinjaman biasa tetap wajib memilih tarif: dijaga di `clean()`.
     loan_rate_table = models.ForeignKey(
         LoanRateTable,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name='loans',
         verbose_name='Tarif Pinjaman',
     )
+    # Nomor kontrak di Excel lama. Hanya diisi oleh impor (tidak bisa diubah lewat admin/API);
+    # pinjaman dengan nomor ini tidak diwajibkan memakai jaminan.
+    legacy_contract_no = models.CharField(
+        max_length=20,
+        blank=True,
+        editable=False,
+        db_index=True,
+        verbose_name='Nomor Kontrak Lama',
+    )
+    notes = models.TextField(blank=True, verbose_name='Catatan')
     jaminan = models.ForeignKey(
         Jaminan,
         on_delete=models.PROTECT,
@@ -398,6 +412,12 @@ class Loan(models.Model):
             models.UniqueConstraint(
                 fields=['member', 'loan_type', 'sequence'],
                 name='unique_loan_sequence_per_member_type',
+            ),
+            models.UniqueConstraint(
+                fields=['legacy_contract_no'],
+                condition=~Q(legacy_contract_no=''),
+                name='unique_legacy_contract_no',
+                violation_error_message='Nomor kontrak lama sudah dipakai pinjaman lain.',
             ),
         ]
 
@@ -493,7 +513,10 @@ class Loan(models.Model):
                 raise ValidationError('Anggota dan tarif pinjaman tidak dapat diubah setelah pinjaman dibuat.')
 
         errors = {}
-        if self.loan_type == self.LoanType.MONTHLY and not self.jaminan_id:
+        imported = bool(self.legacy_contract_no)
+        if adding and not self.loan_rate_table_id and not imported:
+            errors['loan_rate_table'] = 'Tarif pinjaman wajib dipilih.'
+        if self.loan_type == self.LoanType.MONTHLY and not self.jaminan_id and not imported:
             errors['jaminan'] = 'Pinjaman bulanan wajib memakai jaminan.'
         elif self.member_id and self.jaminan_id and self.jaminan.member_id != self.member_id:
             errors['jaminan'] = 'ID jaminan harus milik anggota yang sama dengan nomor anggota pinjaman.'
