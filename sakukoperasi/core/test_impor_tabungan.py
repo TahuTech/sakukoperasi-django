@@ -84,7 +84,7 @@ class SavingsImportTests(TestCase):
         self.assertEqual([item.code for item in items], ['total-beda'])
 
     def test_default_expected_total(self):
-        self.assertEqual(tabungan_impor.EXPECTED_TOTAL, 139_535_000)
+        self.assertEqual(tabungan_impor.EXPECTED_TOTAL, 136_005_000)
 
     def test_customer_whose_balance_does_not_add_up_goes_to_review(self):
         data = [*THIS_YEAR, ('Dewi Karangan', 100, 50, 0, 999)]
@@ -93,13 +93,24 @@ class SavingsImportTests(TestCase):
         self.run_import(this_year=data, accept=True)
         self.assertFalse(Nasabah.objects.filter(name='Dewi Karangan').exists())
 
-    def test_break_between_years_and_missing_customers_go_to_review(self):
-        last = [('Andi Contoh', 1000, 5, 0, 1005), LAST_YEAR[2], ('Fani Hilang', 300, 0, 0, 300)]
-        items = {item.code: item for item in self.blocked(last_year=last)}
-        self.assertEqual(set(items), {'saldo-awal-beda', 'hilang-dari-blok'})
-        self.run_import(last_year=last, expected=TOTAL + 300,
-                        decisions={items['saldo-awal-beda'].key: 'terima', items['hilang-dari-blok'].key: 'impor'})
-        self.assertEqual(Savings.objects.get(nasabah__name='Fani Hilang').balance, 300)
+    def test_opening_that_differs_from_last_year_is_accepted_when_the_row_adds_up(self):
+        last = [('Andi Contoh', 1000, 5, 0, 1005), LAST_YEAR[2]]
+        self.run_import(last_year=last)
+        self.assertEqual(Savings.objects.get(nasabah__name='Andi Contoh').balance, 1300)
+
+    def test_closed_accounts_are_reported_but_not_created(self):
+        last = [*LAST_YEAR, ('Fani Hilang', 300, 0, 0, 300)]
+        plan, _ = self.run_import(last_year=last, this_year=[*THIS_YEAR, ('Hadi Samaran', 100, None, 100, 0)])
+        self.assertEqual(plan.total, TOTAL)
+        self.assertFalse(Nasabah.objects.filter(name__in=['Fani Hilang', 'Hadi Samaran']).exists())
+        closed = {a.row.name: a.row.closing for a in plan.accounts if a.skip_reason == tabungan_impor.CLOSED}
+        self.assertEqual(closed, {'Fani Hilang': 0, 'Hadi Samaran': 0})
+
+    def test_table_per_customer(self):
+        plan, counts = self.run_import(commit=False)
+        lines = [line.split() for line in tabungan_impor.summary(plan, counts, False).splitlines()]
+        self.assertIn(['Andi', 'Contoh', '1.000', '500', '200', '1.300', '1.300', '0'], lines)
+        self.assertIn(['TOTAL', '1.400', '1.200', '200', '2.400', '2.400', '0'], lines)
 
     def test_summary_is_dated_on_the_import_day(self):
         for day in (date(2026, 7, 1), date(2027, 1, 5)):
@@ -145,6 +156,6 @@ class SavingsImportTests(TestCase):
                      '--keluaran', str(folder), stdout=StringIO())
         text = (folder / 'laporan.txt').read_text(encoding='utf-8')
         self.assertIn('TOTAL SALDO AKHIR SEMUA NASABAH: Rp 2.400', text)
-        self.assertIn('Seharusnya: Rp 139.535.000 -> TIDAK COCOK', text)
+        self.assertIn('Seharusnya: Rp 136.005.000 -> TIDAK COCOK', text)
         with open(folder / 'tinjauan.csv', newline='', encoding='utf-8-sig') as handle:
             self.assertIn('total-beda', {row['kode'] for row in csv.DictReader(handle)})
