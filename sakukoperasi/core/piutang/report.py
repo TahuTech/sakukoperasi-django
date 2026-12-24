@@ -65,9 +65,9 @@ def overlap_totals(plan):
     return [f'{label}: {len(amounts)} pinjaman, {_money(sum(amounts, ZERO))}' for label, amounts in rows]
 
 
-def summary(plan, counts, committed, backup_path=''):
+def summary(plan, counts, committed, backup_path='', title='LAPORAN IMPOR PIUTANG BULANAN', extra=()):
     creatable = plan.creatable_loans()
-    lines = ['LAPORAN IMPOR PIUTANG BULANAN', f'Mode: {"COMMIT (data masuk)" if committed else "DRY-RUN (tidak ada yang disimpan)"}']
+    lines = [title, f'Mode: {"COMMIT (data masuk)" if committed else "DRY-RUN (tidak ada yang disimpan)"}']
     if backup_path:
         lines.append(f'Backup sebelum commit: {backup_path}')
     lines += ['', '== Cocokkan dengan Excel (sebelum keputusan tinjauan) =='] + excel_check(plan)
@@ -97,6 +97,7 @@ def summary(plan, counts, committed, backup_path=''):
         f'  - saldo awal tanpa tanggal: {len(opening_loans)} pinjaman ({_money(opening_total)})',
     ]
 
+    lines += extra
     lines += ['', '== Sisa tagihan per tahun pinjam ==']
     per_year = defaultdict(lambda: [0, ZERO])
     for loan in creatable:

@@ -377,11 +377,16 @@ def _plan_payments(loan, items, today):
             undated += cell.amount
         loan.excel_paid += cell.amount
 
+    if dated and pay_date and loan.excel_paid >= loan.total_excel:  # pay_date: milik angsuran terakhir
+        loan.settled_on = max(p.date for p in dated)
+    apply_payments(loan, undated, dated)
+
+
+def apply_payments(loan, undated, dated):
+    """Saldo awal + pembayaran bertanggal → pembayaran pinjaman, dipotong sampai total tagihan."""
     sequence = ([PaymentPlan(loan.loan_date, undated, OPENING_NOTE, undated=True)] if undated else [])
     sequence += sorted(dated, key=lambda p: p.date)
     loan.has_opening_balance = bool(undated)
-    if dated and pay_date and loan.excel_paid >= loan.total_excel:  # pay_date: milik angsuran terakhir
-        loan.settled_on = max(p.date for p in dated)
 
     room = loan.total_due
     for payment in sequence:
@@ -597,9 +602,9 @@ def _assemble(groups, items, existing_keys):
     return members
 
 
-def _resolve_overlap(group, items):
+def _resolve_overlap(group, items, kind='bulanan'):
     """
-    Database hanya mengizinkan satu pinjaman bulanan belum lunas per anggota, dan pinjaman dibuat berurutan:
+    Database hanya mengizinkan satu pinjaman sejenis yang belum lunas per anggota, dan pinjaman dibuat berurutan:
     setiap kontrak yang sudah punya kontrak lebih baru harus sudah lunas. Yang belum, perlu keputusan.
     """
     live = [loan for loan in group if not loan.skip_reason]
@@ -611,7 +616,7 @@ def _resolve_overlap(group, items):
         choice = items.add(
             'tumpang-tindih', f'tumpang:{loan.key}', [loan.row, newest.row], loan.row.name,
             f'Kontrak lama {loan.key} masih bersisa {_money(loan.remaining)} padahal sudah ada kontrak lebih baru '
-            f'({newest.key}) untuk orang yang sama. Aplikasi hanya mengizinkan satu pinjaman bulanan berjalan per anggota.',
+            f'({newest.key}) untuk orang yang sama. Aplikasi hanya mengizinkan satu pinjaman {kind} berjalan per anggota.',
             '', True, r'tetap-ditagih|beda-orang|tutup-lama|lewati-lama',
         )
         later = next(other for other in live if (other.loan_date, other.row.excel_row) > (loan.loan_date, loan.row.excel_row))
