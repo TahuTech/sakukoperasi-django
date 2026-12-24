@@ -304,6 +304,11 @@ def _plan_payments(loan, items, today):
             undated += cell.amount
         loan.excel_paid += cell.amount
 
+    apply_payments(loan, undated, dated)
+
+
+def apply_payments(loan, undated, dated):
+    """Saldo awal + pembayaran bertanggal → pembayaran pinjaman, dipotong sampai total tagihan."""
     sequence = ([PaymentPlan(loan.loan_date, undated, OPENING_NOTE, undated=True)] if undated else [])
     sequence += sorted(dated, key=lambda p: p.date)
     loan.has_opening_balance = bool(undated)
@@ -426,9 +431,9 @@ def _assemble(groups, items, existing_keys):
     return members
 
 
-def _resolve_overlap(group, items):
+def _resolve_overlap(group, items, kind='bulanan'):
     """
-    Database hanya mengizinkan satu pinjaman bulanan belum lunas per anggota, dan pinjaman dibuat berurutan:
+    Database hanya mengizinkan satu pinjaman sejenis yang belum lunas per anggota, dan pinjaman dibuat berurutan:
     setiap kontrak yang sudah punya kontrak lebih baru harus sudah lunas. Yang belum, perlu keputusan.
     """
     live = [loan for loan in group if not loan.skip_reason]
@@ -441,7 +446,7 @@ def _resolve_overlap(group, items):
         'tumpang-tindih', 'tumpang:' + '+'.join(sorted(loan.key for loan in older_open)),
         [loan.row for loan in older_open] + [newest.row], group[0].row.name,
         f'Kontrak lama masih bersisa padahal sudah ada kontrak lebih baru ({newest.key}) untuk orang yang sama: '
-        f'{detail}. Aplikasi hanya mengizinkan satu pinjaman bulanan berjalan per anggota.',
+        f'{detail}. Aplikasi hanya mengizinkan satu pinjaman {kind} berjalan per anggota.',
         'tutup-lama', True, r'tutup-lama|lewati-lama',
     )
     for loan in older_open:

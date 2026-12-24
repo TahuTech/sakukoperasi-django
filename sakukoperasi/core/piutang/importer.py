@@ -19,9 +19,9 @@ MEMBER_PREFIX = 'IMP-'
 
 
 class ImportBlocked(Exception):
-    def __init__(self, items):
-        self.items = items
-        super().__init__(f'{len(items)} item tinjauan belum diputuskan atau tidak valid.')
+    def __init__(self, plan):
+        self.plan, self.items = plan, plan.unresolved
+        super().__init__(f'{len(self.items)} item tinjauan belum diputuskan atau tidak valid.')
 
 
 class _Rollback(Exception):
@@ -127,26 +127,27 @@ def _write_loan(member, loan_plan, created):
     loan.refresh_from_db()
 
 
-def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
+def execute(plan, commit, backup, write, finish=None):
     """
+    Jalankan `write(plan)` lalu `finish(plan)` dalam satu transaksi; mengembalikan (plan, jumlah yang ditulis).
+
     Dry-run: menjalankan penulisan sungguhan di dalam transaksi lalu membatalkannya, sehingga laporan memuat
     hasil nyata (termasuk penolakan dari aturan model). Commit: backup dulu, lalu satu transaksi.
     """
-    plan = make_plan(path, decisions, accept_suggestions)
     if commit and plan.unresolved:
-        raise ImportBlocked(plan.unresolved)
+        raise ImportBlocked(plan)
     if commit and backup:
         backup()
     outcome = {'counts': None, 'error': ''}
     try:
         with transaction.atomic():
             try:
-                outcome['counts'] = write_plan(plan)
+                outcome['counts'] = write(plan)
             except ValidationError as exc:
                 outcome['error'] = '; '.join(exc.messages)
                 raise _Rollback from exc
-            call_command('refresh_loan_status', stdout=StringIO())
-            _record_outcome(plan)
+            if finish:
+                finish(plan)
             if not commit:
                 raise _Rollback
     except _Rollback:
@@ -154,6 +155,15 @@ def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
     if outcome['error']:
         raise ImportFailed(f'Impor dibatalkan, tidak ada data yang masuk: {outcome["error"]}')
     return plan, outcome['counts']
+
+
+def finish_loans(plan):
+    call_command('refresh_loan_status', stdout=StringIO())
+    _record_outcome(plan)
+
+
+def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
+    return execute(make_plan(path, decisions, accept_suggestions), commit, backup, write_plan, finish_loans)
 
 
 def output_dir(base):
