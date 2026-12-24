@@ -229,12 +229,13 @@ class LoanPaymentSerializer(serializers.ModelSerializer):
 class LoanPenaltySerializer(serializers.ModelSerializer):
     nomor_pinjaman = serializers.CharField(source='loan.formatted_number', read_only=True)
     recorded_by = serializers.StringRelatedField(read_only=True)
+    paid_by = serializers.StringRelatedField(read_only=True)
 
     class Meta:
         model = LoanPenalty
         fields = (
             'id', 'loan', 'nomor_pinjaman', 'amount', 'penalty_date', 'reason',
-            'is_paid', 'paid_date', 'recorded_by', 'created_at',
+            'is_paid', 'paid_date', 'paid_by', 'paid_at', 'recorded_by', 'created_at',
         )
 
 

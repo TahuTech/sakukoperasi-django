@@ -368,12 +368,13 @@ class PenaltyForm(TransactionForm):
     def save(self, user):
         with transaction.atomic():
             # Kunci pinjaman (urutan sama dengan `LoanPenalty.save`) lalu baca ulang: model mengizinkan
-            # denda lunas disimpan lagi, yang akan menggeser tanggal bayar ke hari ini.
+            # denda lunas disimpan lagi, padahal kasir tidak boleh menganggapnya pembayaran baru.
             Loan.objects.select_for_update().get(pk=self.instance.loan_id)
             penalty = LoanPenalty.objects.select_related('loan').get(pk=self.instance.pk)
             if penalty.is_paid:
                 raise forms.ValidationError(self.PAID_ELSEWHERE)
             penalty.is_paid = True
+            penalty.paid_by = user
             penalty.save()
         self.instance = penalty
         return penalty
