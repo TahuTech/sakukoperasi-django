@@ -452,7 +452,7 @@ class CommandTests(_Base):
             writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
             writer.writeheader()
             writer.writerows(rows)
-        with mock.patch('core.management.commands.import_piutang.create_backup') as backup:
+        with mock.patch('core.management.commands._impor.create_backup') as backup:
             backup.return_value.path = Path('b.sqlite3')
             backup.return_value.warning = ''
             self.call('--commit', '--keputusan', str(review), '--keluaran', str(folder), '--sudah-backup')

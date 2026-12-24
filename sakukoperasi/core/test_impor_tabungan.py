@@ -1,0 +1,149 @@
+"""Tes impor tabungan. Semua data fiktif."""
+
+import csv
+import tempfile
+from datetime import date
+from decimal import Decimal
+from io import StringIO
+from pathlib import Path
+from unittest import mock
+
+import openpyxl
+from django.core.management import call_command
+from django.test import TestCase
+
+from core import tabungan_impor
+from core.models import Nasabah, Savings, SavingsInterestRule, SavingsProduct, SavingsTransaction
+from core.piutang import importer
+from core.piutang.reader import SheetError
+
+AFTER = date(2026, 12, 31)
+LAST_YEAR = [('Kas Jaga', 900, 0, 0, 900), ('Andi Contoh', 1000, 0, 0, 1000), ('Gani Rekaan ', 0, 400, 0, 400)]
+THIS_YEAR = [('Kas Jaga', 900, None, 100, 800), ('Andi Contoh', 1000, 500, 200, 1300), ('Budi Fiktif', None, 700, None, 700),
+             ('Citra Rekaan', None, None, None, 0), (None, 0, None, None, 0)]
+TOTAL = Decimal(2400)  # 1300 + 700 + Gani 400
+
+
+def build(path, last_year=LAST_YEAR, this_year=THIS_YEAR):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for year, data in ((2025, last_year), (2026, this_year)):
+        ws.append(['KOPERASI CONTOH'])
+        ws.append([f'KARTU SIMPANAN TAHUN {year}'])
+        ws.append(['No', 'Nama ', 'Alamat', f'Saldo {year}', f'     Mutasi {year}', None, 'Saldo 2026'])
+        ws.append([None, None, None, None, 'Masuk ', 'Keluar'])
+        for number, (name, *amounts) in enumerate(data, 1):
+            ws.append([number, name, 'Dusun A', *amounts])
+        ws.append([None, None, None, None, 999, 999, 999])  # baris total
+    wb.save(path)
+
+
+class SavingsImportTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.path = Path(cls.tmp.name) / 'tabungan.xlsx'
+
+    def run_import(self, commit=True, decisions=None, accept=False, expected=TOTAL, today=AFTER, backup=None, **data):
+        build(self.path, **data)
+        with mock.patch('django.utils.timezone.localdate', return_value=today):
+            return tabungan_impor.run(self.path, commit, decisions, accept, backup, expected, ['gani rekaan'])
+
+    def blocked(self, **kwargs):
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            self.run_import(**kwargs)
+        self.assertEqual(Savings.objects.count(), 0)
+        return ctx.exception.items
+
+    def test_opening_and_yearly_summary_match_excel(self):
+        plan, counts = self.run_import()
+        self.assertEqual((plan.total, counts['accounts']), (TOTAL, 3))
+        andi = Savings.objects.get(nasabah__name='Andi Contoh')
+        self.assertEqual((andi.account_number, andi.balance, andi.product.code), ('SJ-001', 1300, 'sukarela'))
+        rows = list(andi.transactions.order_by('id').values_list('transaction_type', 'amount', 'transaction_date'))
+        self.assertEqual(rows, [('deposit', 1000, date(2026, 1, 1)), ('deposit', 500, AFTER), ('withdrawal', 200, AFTER)])
+        notes = list(andi.transactions.order_by('id').values_list('notes', flat=True))
+        self.assertEqual(notes[1:], [
+            'Total masuk 2026 (ringkasan tahunan, bukan transaksi per tanggal)',
+            'Total keluar 2026 (ringkasan tahunan, bukan transaksi per tanggal)'])
+        # Tanpa saldo awal: hanya setoran ringkasan.
+        self.assertEqual(Savings.objects.get(nasabah__name='Budi Fiktif').transactions.count(), 1)
+
+    def test_special_names(self):
+        plan, _ = self.run_import()
+        self.assertFalse(Nasabah.objects.filter(name__in=['Kas Jaga', 'Citra Rekaan']).exists())
+        self.assertIn('kas-jaga', {item.code for item in plan.items})
+        gani = Savings.objects.get(nasabah__name='Gani Rekaan')
+        self.assertEqual(gani.balance, 400)
+        self.assertIn('PERLU DICEK', gani.transactions.get().notes)
+
+    def test_wrong_total_blocks_even_when_suggestions_are_accepted(self):
+        items = self.blocked(expected=Decimal(9999), accept=True)
+        self.assertEqual([item.code for item in items], ['total-beda'])
+
+    def test_default_expected_total(self):
+        self.assertEqual(tabungan_impor.EXPECTED_TOTAL, 139_535_000)
+
+    def test_customer_whose_balance_does_not_add_up_goes_to_review(self):
+        data = [*THIS_YEAR, ('Dewi Karangan', 100, 50, 0, 999)]
+        items = self.blocked(this_year=data)
+        self.assertEqual([(item.code, item.name) for item in items], [('selisih', 'Dewi Karangan')])
+        self.run_import(this_year=data, accept=True)
+        self.assertFalse(Nasabah.objects.filter(name='Dewi Karangan').exists())
+
+    def test_break_between_years_and_missing_customers_go_to_review(self):
+        last = [('Andi Contoh', 1000, 5, 0, 1005), LAST_YEAR[2], ('Fani Hilang', 300, 0, 0, 300)]
+        items = {item.code: item for item in self.blocked(last_year=last)}
+        self.assertEqual(set(items), {'saldo-awal-beda', 'hilang-dari-blok'})
+        self.run_import(last_year=last, expected=TOTAL + 300,
+                        decisions={items['saldo-awal-beda'].key: 'terima', items['hilang-dari-blok'].key: 'impor'})
+        self.assertEqual(Savings.objects.get(nasabah__name='Fani Hilang').balance, 300)
+
+    def test_commit_waits_for_the_summary_date_but_dry_run_works(self):
+        backup = mock.Mock()
+        with self.assertRaisesMessage(importer.ImportFailed, '31/12/2026'):
+            self.run_import(today=date(2026, 12, 24), backup=backup)
+        backup.assert_not_called()
+        _, counts = self.run_import(commit=False, today=date(2026, 12, 24))
+        self.assertEqual((counts['accounts'], Savings.objects.count()), (3, 0))
+
+    def test_repeating_the_import_adds_nothing(self):
+        self.run_import()
+        before = Savings.objects.count(), SavingsTransaction.objects.count()
+        plan, counts = self.run_import()
+        self.assertEqual((Savings.objects.count(), SavingsTransaction.objects.count()), before)
+        self.assertEqual((counts['accounts'], plan.total), (0, TOTAL))
+
+    def test_numbers_continue_and_same_name_is_not_merged_silently(self):
+        product = SavingsProduct.objects.get(code='sukarela')
+        old = Nasabah.objects.create(name='Orang Lain')
+        Savings.objects.create(account_number='SJ-007', nasabah=old, product=product)
+        known = Nasabah.objects.create(name='Andi Contoh')
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            self.run_import()
+        item, = ctx.exception.items
+        self.assertEqual((item.code, item.suggestion), ('nasabah-sama-nama', 'baru'))
+        self.run_import(decisions={item.key: 'gabung'})
+        self.assertEqual(known.rekening.get().account_number, 'SJ-008')
+
+    def test_active_interest_rule_blocks(self):
+        product = SavingsProduct.objects.get(code='sukarela')
+        SavingsInterestRule.objects.create(product=product, effective_from=date(2026, 1, 1), annual_rate=3)
+        self.assertEqual([item.code for item in self.blocked(accept=True)], ['aturan-bunga'])
+
+    def test_block_not_found(self):
+        openpyxl.Workbook().save(self.path)
+        with self.assertRaises(SheetError):
+            tabungan_impor.read_blocks(self.path)
+
+    def test_command_reports_the_total(self):
+        build(self.path)
+        folder = Path(self.tmp.name) / 'laporan'
+        call_command('import_tabungan', str(self.path), '--dry-run', '--perlu-dicek', 'Gani Rekaan',
+                     '--keluaran', str(folder), stdout=StringIO())
+        text = (folder / 'laporan.txt').read_text(encoding='utf-8')
+        self.assertIn('TOTAL SALDO AKHIR SEMUA NASABAH: Rp 2.400', text)
+        self.assertIn('Seharusnya: Rp 139.535.000 -> TIDAK COCOK', text)
+        with open(folder / 'tinjauan.csv', newline='', encoding='utf-8-sig') as handle:
+            self.assertIn('total-beda', {row['kode'] for row in csv.DictReader(handle)})
