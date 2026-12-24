@@ -22,7 +22,7 @@ from core.piutang.reader import SheetError, _decimal, _text, normalize_text
 
 YEAR = 2026
 OPENING_DATE = date(YEAR, 1, 1)
-EXPECTED_TOTAL = Decimal('139535000')
+EXPECTED_TOTAL = Decimal('136005000')
 PREFIX = 'SJ-'
 SUMMARY_TEXT = 'ringkasan tahunan, bukan transaksi per tanggal'
 NOTE_OPENING = f'Saldo awal {YEAR} hasil impor'
@@ -30,6 +30,7 @@ NOTE_IN = f'Total masuk {YEAR} ({SUMMARY_TEXT})'
 NOTE_OUT = f'Total keluar {YEAR} ({SUMMARY_TEXT})'
 NOTE_CHECK = 'PERLU DICEK'
 NOT_CUSTOMER = {'kas jaga'}
+CLOSED = 'Rekening ditutup (saldo akhir 0)'
 COLUMNS = ['nama', 'baris_excel', 'no_rekening', 'saldo_awal', 'total_masuk', 'total_keluar', 'saldo_akhir',
            'saldo_akhir_excel', 'perlu_dicek', 'status']
 
@@ -64,6 +65,11 @@ class Account:
     skip_reason: str = ''
     existing: bool = False
     number: str = ''
+    balance: Decimal | None = None  # saldo rekening sesudah ditulis
+
+    @property
+    def result(self):
+        return self.row.computed if self.balance is None else self.balance
 
 
 @dataclass
@@ -149,7 +155,7 @@ def build_plan(blocks, decisions, accept_suggestions=False, expected=EXPECTED_TO
             continue
         account = Account(row)
         accounts.append(account)
-        _check(account, previous.get(row.name_norm), names, items)
+        _check(account, names, items)
     accounts += _missing_from_block(previous, names, items, {normalize_text(name) for name in check_names})
 
     for account in accounts:
@@ -171,7 +177,7 @@ def build_plan(blocks, decisions, accept_suggestions=False, expected=EXPECTED_TO
     return plan
 
 
-def _check(account, before, names, items):
+def _check(account, names, items):
     row = account.row
     if row.name_norm in NOT_CUSTOMER:
         items.add('kas-jaga', f'kasjaga:{row.excel_row}', [_Ref(row)], row.name,
@@ -202,17 +208,15 @@ def _check(account, before, names, items):
                   f'{issue} Perbaiki di Excel, atau lewati.', 'lewati', True, 'lewati')
         account.skip_reason = 'Saldo akhir tidak cocok'
         return
-    if before and before.closing != row.opening:
-        choice = items.add(
-            'saldo-awal-beda', f'awal:{row.excel_row}', [_Ref(before), _Ref(row)], row.name,
-            f'Saldo akhir {YEAR - 1} {_money(before.closing)}, tetapi saldo awal {YEAR} {_money(row.opening)}. '
-            f'terima = pakai angka blok {YEAR}.', 'terima', True, r'terima|lewati')
-        if choice != 'terima':
-            account.skip_reason = 'Saldo awal tidak nyambung'
+    if not row.closing:
+        account.skip_reason = CLOSED
 
 
 def _missing_from_block(previous, names, items, check_names):
-    """Masih bersaldo di akhir 2025, tetapi tidak ada di blok 2026. `check_names`: sudah diputuskan ikut diimpor."""
+    """
+    Bersaldo di akhir 2025, tetapi namanya tidak tertulis di blok 2026: rekening ditutup, saldo akhir 0.
+    `check_names`: sudah diputuskan tetap diimpor dengan saldo 2025.
+    """
     accounts = []
     for row in previous.values():
         if row.name_norm in names or row.name_norm in NOT_CUSTOMER or not row.closing:
@@ -225,14 +229,12 @@ def _missing_from_block(previous, names, items, check_names):
                       f'Tidak ada di blok {YEAR}; diimpor dengan saldo akhir {YEAR - 1} {_money(row.closing)} dan tanda '
                       f'"{NOTE_CHECK}".')
         else:
-            choice = items.add(
-                'hilang-dari-blok', f'hilang:{row.excel_row}', [_Ref(row)], row.name,
-                f'Saldo akhir {YEAR - 1} {_money(row.closing)}, tetapi tidak ada di blok {YEAR}. lewati = sudah diambil '
-                f'semua; impor = masuk dengan saldo itu dan tanda "{NOTE_CHECK}".', 'lewati', True, r'lewati|impor')
-            if choice == 'impor':
-                account.check = True
-            else:
-                account.skip_reason = f'Tidak ada di blok {YEAR}'
+            items.add('rekening-ditutup', f'tutup:{row.excel_row}', [_Ref(row)], row.name,
+                      f'Saldo akhir {YEAR - 1} {_money(row.closing)}; namanya tidak tertulis di blok {YEAR}. Dianggap '
+                      'ditutup dengan saldo akhir 0; rekening tidak dibuat.')
+            account.row = Row(row.excel_row, row.raw_no, row.name, row.name_norm, row.address, row.closing, ZERO,
+                              row.closing, ZERO)
+            account.skip_reason = CLOSED
         accounts.append(account)
     return accounts
 
@@ -312,6 +314,7 @@ def write_plan(plan):
         except ValidationError as exc:
             raise ValidationError(f'{row.name} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
         savings.refresh_from_db()
+        account.balance = savings.balance
         if savings.balance != row.closing:
             raise ValidationError(f'{row.name}: saldo {_money(savings.balance)}, seharusnya {_money(row.closing)}.')
         counts['accounts'] += 1
@@ -337,6 +340,21 @@ def write_accounts_csv(plan, path):
                              row.closing, 'ya' if a.check else '', status])
 
 
+def _table(accounts):
+    """Tabel per nasabah; "hasil impor" dibaca dari rekening di database (dry-run: sebelum dibatalkan)."""
+    heads = ['Nama', f'Awal 1/1/{YEAR}', 'Masuk', 'Keluar', 'Hasil impor', 'Akhir Excel', 'Selisih']
+    rows = [[a.row.opening, a.row.deposit, a.row.withdrawal, a.result, a.row.closing, a.result - a.row.closing]
+            for a in accounts]
+    rows.append([sum(column, ZERO) for column in zip(*rows)] if rows else [ZERO] * 6)
+    names = [a.row.name + (' [PERLU DICEK]' if a.check else '') for a in accounts] + ['TOTAL']
+    width = max(len(name) for name in names)
+    lines = ['', '== Per nasabah (Rp) ==', heads[0].ljust(width) + ''.join(head.rjust(15) for head in heads[1:])]
+    return lines + [
+        name.ljust(width) + ''.join(f'{value:,.0f}'.replace(',', '.').rjust(15) for value in row)
+        for name, row in zip(names, rows)
+    ]
+
+
 def summary(plan, counts, committed, backup_path=''):
     included = plan.included
     match = plan.total == plan.expected
@@ -357,9 +375,8 @@ def summary(plan, counts, committed, backup_path=''):
         f'Transaksi: {counts["transactions"] if counts else "-"}',
         f'Saldo awal bertanggal {OPENING_DATE:%d/%m/%Y}, ringkasan masuk/keluar bertanggal hari impor '
         f'({timezone.localdate():%d/%m/%Y}).',
-        '', '== Saldo akhir per nasabah ==',
     ]
-    lines += [f'{a.number or "-":<8}{a.row.name}: {_money(a.row.computed)}{" [PERLU DICEK]" if a.check else ""}' for a in included]
+    lines += _table(included)
     lines += ['', '== Tidak diimpor ==']
     lines += [f'baris {a.row.excel_row} {a.row.name or "(tanpa nama)"}: {a.skip_reason}; saldo akhir Excel '
               f'{_money(a.row.closing)}' for a in plan.accounts if a.skip_reason]
