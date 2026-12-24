@@ -10,6 +10,7 @@ from unittest import mock
 
 import openpyxl
 from django.core.management import call_command
+from django.db import transaction
 from django.test import TestCase
 
 from core import tabungan_impor
@@ -17,7 +18,7 @@ from core.models import Nasabah, Savings, SavingsInterestRule, SavingsProduct, S
 from core.piutang import importer
 from core.piutang.reader import SheetError
 
-AFTER = date(2026, 12, 31)
+IMPORT_DAY = date(2026, 12, 24)
 LAST_YEAR = [('Kas Jaga', 900, 0, 0, 900), ('Andi Contoh', 1000, 0, 0, 1000), ('Gani Rekaan ', 0, 400, 0, 400)]
 THIS_YEAR = [('Kas Jaga', 900, None, 100, 800), ('Andi Contoh', 1000, 500, 200, 1300), ('Budi Fiktif', None, 700, None, 700),
              ('Citra Rekaan', None, None, None, 0), (None, 0, None, None, 0)]
@@ -45,7 +46,7 @@ class SavingsImportTests(TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.path = Path(cls.tmp.name) / 'tabungan.xlsx'
 
-    def run_import(self, commit=True, decisions=None, accept=False, expected=TOTAL, today=AFTER, backup=None, **data):
+    def run_import(self, commit=True, decisions=None, accept=False, expected=TOTAL, today=IMPORT_DAY, backup=None, **data):
         build(self.path, **data)
         with mock.patch('django.utils.timezone.localdate', return_value=today):
             return tabungan_impor.run(self.path, commit, decisions, accept, backup, expected, ['gani rekaan'])
@@ -62,7 +63,7 @@ class SavingsImportTests(TestCase):
         andi = Savings.objects.get(nasabah__name='Andi Contoh')
         self.assertEqual((andi.account_number, andi.balance, andi.product.code), ('SJ-001', 1300, 'sukarela'))
         rows = list(andi.transactions.order_by('id').values_list('transaction_type', 'amount', 'transaction_date'))
-        self.assertEqual(rows, [('deposit', 1000, date(2026, 1, 1)), ('deposit', 500, AFTER), ('withdrawal', 200, AFTER)])
+        self.assertEqual(rows, [('deposit', 1000, date(2026, 1, 1)), ('deposit', 500, IMPORT_DAY), ('withdrawal', 200, IMPORT_DAY)])
         notes = list(andi.transactions.order_by('id').values_list('notes', flat=True))
         self.assertEqual(notes[1:], [
             'Total masuk 2026 (ringkasan tahunan, bukan transaksi per tanggal)',
@@ -100,13 +101,13 @@ class SavingsImportTests(TestCase):
                         decisions={items['saldo-awal-beda'].key: 'terima', items['hilang-dari-blok'].key: 'impor'})
         self.assertEqual(Savings.objects.get(nasabah__name='Fani Hilang').balance, 300)
 
-    def test_commit_waits_for_the_summary_date_but_dry_run_works(self):
-        backup = mock.Mock()
-        with self.assertRaisesMessage(importer.ImportFailed, '31/12/2026'):
-            self.run_import(today=date(2026, 12, 24), backup=backup)
-        backup.assert_not_called()
-        _, counts = self.run_import(commit=False, today=date(2026, 12, 24))
-        self.assertEqual((counts['accounts'], Savings.objects.count()), (3, 0))
+    def test_summary_is_dated_on_the_import_day(self):
+        for day in (date(2026, 7, 1), date(2027, 1, 5)):
+            with self.subTest(day=day), transaction.atomic():
+                self.run_import(today=day)
+                summaries = SavingsTransaction.objects.filter(notes__contains='ringkasan tahunan')
+                self.assertEqual(set(summaries.values_list('transaction_date', flat=True)), {day})
+                transaction.set_rollback(True)
 
     def test_repeating_the_import_adds_nothing(self):
         self.run_import()

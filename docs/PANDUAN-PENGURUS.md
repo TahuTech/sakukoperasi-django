@@ -163,8 +163,7 @@ kosong atau sesudah tanggal bayar, dan tahun yang mustahil masuk tinjauan. Bagia
 anggota lain di aplikasi, pilihan `tukar` memberi anggota lama itu nomor baru.
 
 **Tabungan** (blok "KARTU SIMPANAN TAHUN 2026"): tiap nasabah mendapat rekening `SJ-001` dst. berisi saldo awal per
-1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal 31 Desember 2026. Karena itu commit baru bisa
-dilakukan **mulai 31 Desember 2026**. Total saldo akhir harus sama dengan `--total-harapan` (bawaan 139535000); bila tidak,
+1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal hari impor. Total saldo akhir harus sama dengan `--total-harapan` (bawaan 139535000); bila tidak,
 commit ditolak walau memakai `--terima-saran`. "Kas Jaga" tidak diimpor. Nasabah yang hanya ada
 di kartu 2025 masuk tinjauan; `--perlu-dicek "Nama"` mengimpornya langsung dengan tanda "PERLU DICEK".
 
