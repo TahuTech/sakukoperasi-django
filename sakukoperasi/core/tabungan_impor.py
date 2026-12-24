@@ -1,6 +1,6 @@
 """
 Impor tabungan sukarela dari kartu simpanan Excel: per nasabah satu rekening SJ-nnn dengan saldo awal per
-1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal 31 Desember 2026.
+1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal hari impor.
 
 Nasabah dikenali saat impor diulang lewat catatan transaksi impor + nama, sehingga tidak masuk dua kali.
 """
@@ -21,7 +21,7 @@ from core.piutang.plan import ZERO, Items, _money
 from core.piutang.reader import SheetError, _decimal, _text, normalize_text
 
 YEAR = 2026
-OPENING_DATE, SUMMARY_DATE = date(YEAR, 1, 1), date(YEAR, 12, 31)
+OPENING_DATE = date(YEAR, 1, 1)
 EXPECTED_TOTAL = Decimal('139535000')
 PREFIX = 'SJ-'
 SUMMARY_TEXT = 'ringkasan tahunan, bukan transaksi per tanggal'
@@ -279,9 +279,10 @@ def _next_number():
     return max(used, default=0) + 1
 
 
-def write_plan(plan, summary_date=SUMMARY_DATE):
+def write_plan(plan):
     """Tulis nasabah, rekening, dan transaksi. Panggil di dalam transaction.atomic()."""
     product = SavingsProduct.objects.get(code=SavingsProduct.VOLUNTARY)
+    summary_date = timezone.localdate()
     counts, number = {'customers': 0, 'accounts': 0, 'transactions': 0}, _next_number()
     for account in plan.included:
         if account.existing:
@@ -320,14 +321,7 @@ def write_plan(plan, summary_date=SUMMARY_DATE):
 def run(path, commit, decisions=None, accept_suggestions=False, backup=None, expected=EXPECTED_TOTAL,
         check_names=()):
     plan = build_plan(read_blocks(path), decisions, accept_suggestions, expected, check_names)
-    today = timezone.localdate()
-    if commit and not plan.unresolved and today < SUMMARY_DATE:
-        raise importer.ImportFailed(
-            f'Commit baru bisa mulai {SUMMARY_DATE:%d/%m/%Y}: ringkasan bertanggal hari itu, dan aplikasi menolak '
-            'transaksi di masa depan. Tidak ada data yang masuk.')
-    # Dry-run sebelum tanggal itu diuji dengan tanggal hari ini, lalu dibatalkan.
-    day = max(min(SUMMARY_DATE, today), OPENING_DATE)
-    return importer.execute(plan, commit, backup, lambda p: write_plan(p, day))
+    return importer.execute(plan, commit, backup, write_plan)
 
 
 # --- laporan ---------------------------------------------------------------------------------------------
@@ -361,8 +355,8 @@ def summary(plan, counts, committed, backup_path=''):
         f'Rekening baru: {counts["accounts"] if counts else "-"} | sudah ada: {sum(a.existing for a in included)} | '
         f'tidak diimpor: {len(plan.accounts) - len(included)}',
         f'Transaksi: {counts["transactions"] if counts else "-"}',
-        f'Saldo awal bertanggal {OPENING_DATE:%d/%m/%Y}, ringkasan {SUMMARY_DATE:%d/%m/%Y}; commit baru bisa mulai '
-        'tanggal ringkasan itu.',
+        f'Saldo awal bertanggal {OPENING_DATE:%d/%m/%Y}, ringkasan masuk/keluar bertanggal hari impor '
+        f'({timezone.localdate():%d/%m/%Y}).',
         '', '== Saldo akhir per nasabah ==',
     ]
     lines += [f'{a.number or "-":<8}{a.row.name}: {_money(a.row.computed)}{" [PERLU DICEK]" if a.check else ""}' for a in included]
