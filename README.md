@@ -212,7 +212,8 @@ curl http://localhost:8000/api/members/ -H 'Authorization: Token <token>'
 
 | Aturan | Mingguan | Bulanan |
 |---|---|---|
-| Tarif | Tabel tarif (diisi via admin) | Tabel tarif (`seed_loan_rules`) |
+| Batas pinjaman | Rp 2.000.000 | Rp 5.000.000 |
+| Tarif | Tabel tarif (`seed_loan_rules`): 10 angsuran = pinjaman/10, biaya admin 10% | Tabel tarif (`seed_loan_rules`) |
 | Jaminan | Opsional | Wajib, milik anggota yang sama |
 | Biaya admin | Dipotong saat pencairan | Dipotong saat pencairan |
 | Jatuh tempo | Tiap 7 hari dari tanggal pinjam | Tanggal yang sama tiap bulan |
