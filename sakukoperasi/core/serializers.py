@@ -177,6 +177,8 @@ class LoanSerializer(serializers.ModelSerializer):
             'id',
             'nomor_pinjaman',
             'pinjaman_ke',
+            'legacy_contract_no',
+            'notes',
             'loan_type',
             'member',
             'nomor_anggota',

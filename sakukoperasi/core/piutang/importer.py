@@ -1,0 +1,162 @@
+"""Menulis rencana impor ke database lewat model yang ada (satu transaksi, semua-atau-tidak-sama-sekali)."""
+
+import csv
+from io import StringIO
+from decimal import Decimal
+from pathlib import Path
+
+from django.core.exceptions import ValidationError
+from django.core.management import call_command
+from django.db import transaction
+from django.utils import timezone
+
+from core.models import Jaminan, Loan, LoanPayment, Member
+
+from .plan import build_plan
+from .reader import read_sheet
+
+MEMBER_PREFIX = 'IMP-'
+
+
+class ImportBlocked(Exception):
+    def __init__(self, items):
+        self.items = items
+        super().__init__(f'{len(items)} item tinjauan belum diputuskan atau tidak valid.')
+
+
+class _Rollback(Exception):
+    pass
+
+
+class ImportFailed(Exception):
+    pass
+
+
+def _record_outcome(plan):
+    """Status & sisa akhir tiap pinjaman, dibaca sebelum transaksi dibatalkan (dry-run)."""
+    loans = {loan.key: loan for member in plan.members for loan in member.loans}
+    for loan in Loan.objects.filter(legacy_contract_no__in=list(loans)).with_totals():
+        plan_loan = loans[loan.legacy_contract_no]
+        plan_loan.final_status, plan_loan.final_remaining = loan.status, loan.remaining
+
+
+def load_decisions(path):
+    """CSV hasil dry-run yang sudah diisi: kolom `kunci` dan `keputusan`."""
+    decisions = {}
+    with open(path, newline='', encoding='utf-8-sig') as handle:
+        for row in csv.DictReader(handle):
+            if (row.get('keputusan') or '').strip():
+                decisions[row['kunci']] = row['keputusan'].strip()
+    return decisions
+
+
+def existing_keys():
+    return dict(
+        Loan.objects.exclude(legacy_contract_no='').values_list('legacy_contract_no', 'member_id')
+    )
+
+
+def make_plan(path, decisions=None, accept_suggestions=False, today=None):
+    sheet = read_sheet(path)
+    return build_plan(sheet, existing_keys(), decisions, today or timezone.localdate(), accept_suggestions)
+
+
+def _jaminan_kind(text):
+    lowered = text.lower()
+    if 'bpkb' in lowered:
+        return Jaminan.JenisPenjamin.BPKB
+    if any(word in lowered for word in ('tanah', 'sertifikat', 'shm', 'akta')):
+        return Jaminan.JenisPenjamin.SURAT_TANAH
+    return Jaminan.JenisPenjamin.LAINNYA
+
+
+def _next_member_code():
+    last = 0
+    for code in Member.objects.filter(id_member__startswith=MEMBER_PREFIX).values_list('id_member', flat=True):
+        suffix = code[len(MEMBER_PREFIX):]
+        if suffix.isdigit():
+            last = max(last, int(suffix))
+    return last
+
+
+def write_plan(plan):
+    """Tulis anggota, pinjaman, dan pembayaran. Panggil di dalam transaction.atomic()."""
+    counter = _next_member_code()
+    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0}
+    for member_plan in plan.members:
+        if member_plan.member_id:
+            member = Member.objects.get(pk=member_plan.member_id)
+        else:
+            counter += 1
+            member = Member(
+                id_member=f'{MEMBER_PREFIX}{counter:04d}', name=member_plan.name[:255],
+                address=member_plan.address or '-', phone_number='',
+            )
+            member.save()
+            created['members'] += 1
+        for loan_plan in member_plan.loans:
+            _write_loan(member, loan_plan, created)
+    return created
+
+
+def _write_loan(member, loan_plan, created):
+    row = loan_plan.row
+    jaminan = None
+    if row.collateral:
+        jaminan = Jaminan.objects.create(
+            member=member, jenis_penjamin=_jaminan_kind(row.collateral),
+            keterangan=' '.join(part for part in (row.collateral, row.collateral_detail) if part),
+        )
+        created['jaminan'] += 1
+    last = Loan.objects.filter(member=member, loan_type=Loan.LoanType.MONTHLY).order_by('-sequence').first()
+    loan = Loan(
+        member=member, loan_type=Loan.LoanType.MONTHLY, loan_number=member.id_month,
+        sequence=(last.sequence if last else 0) + 1, jaminan=jaminan, loan_date=loan_plan.loan_date,
+        installment_amount=loan_plan.installment, installment_duration=loan_plan.tenor,
+        loan_amount=loan_plan.principal, admin_fee=Decimal('0'), disbursed_amount=loan_plan.principal,
+        legacy_contract_no=loan_plan.key, notes=loan_plan.notes,
+    )
+    try:
+        loan.save()  # full_clean(): aturan yang sama dengan input biasa, kecuali tarif & jaminan wajib
+    except ValidationError as exc:
+        raise ValidationError(f'Kontrak {loan_plan.key} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
+    created['loans'] += 1
+    for payment in loan_plan.payments:
+        LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
+        created['payments'] += 1
+    loan.refresh_from_db()
+
+
+def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
+    """
+    Dry-run: menjalankan penulisan sungguhan di dalam transaksi lalu membatalkannya, sehingga laporan memuat
+    hasil nyata (termasuk penolakan dari aturan model). Commit: backup dulu, lalu satu transaksi.
+    """
+    plan = make_plan(path, decisions, accept_suggestions)
+    if commit and plan.unresolved:
+        raise ImportBlocked(plan.unresolved)
+    if commit and backup:
+        backup()
+    outcome = {'counts': None, 'error': ''}
+    try:
+        with transaction.atomic():
+            try:
+                outcome['counts'] = write_plan(plan)
+            except ValidationError as exc:
+                outcome['error'] = '; '.join(exc.messages)
+                raise _Rollback from exc
+            call_command('refresh_loan_status', stdout=StringIO())
+            _record_outcome(plan)
+            if not commit:
+                raise _Rollback
+    except _Rollback:
+        pass
+    if outcome['error']:
+        raise ImportFailed(f'Impor dibatalkan, tidak ada data yang masuk: {outcome["error"]}')
+    return plan, outcome['counts']
+
+
+def output_dir(base):
+    folder = Path(base)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
