@@ -10,7 +10,7 @@ from django.core.management import call_command
 from django.db import transaction
 from django.utils import timezone
 
-from core.models import Jaminan, Loan, LoanPayment, Member
+from core.models import Jaminan, Loan, LoanPayment, Member, Tanggungan, TanggunganPayment
 
 from .plan import build_plan
 from .reader import read_sheet
@@ -29,7 +29,7 @@ class ImportRejected(Exception):
 
     def __init__(self, blockers):
         self.blockers = blockers
-        super().__init__(f'{len(blockers)} nama anggota sama dengan nama desa; kolom nama/alamat mungkin tertukar.')
+        super().__init__(f'berkas tidak terbaca dengan benar ({len(blockers)} masalah).')
 
 
 class _Rollback(Exception):
@@ -68,7 +68,11 @@ def existing_keys():
 
 def make_plan(path, decisions=None, accept_suggestions=False, today=None):
     sheet = read_sheet(path)
-    return build_plan(sheet, existing_keys(), decisions, today or timezone.localdate(), accept_suggestions)
+    plan = build_plan(sheet, existing_keys(), decisions, today or timezone.localdate(), accept_suggestions)
+    known = set(Tanggungan.objects.exclude(import_key='').values_list('import_key', flat=True))
+    for tanggungan in plan.tanggungan:
+        tanggungan.existing = _tanggungan_key(tanggungan) in known
+    return plan
 
 
 def _jaminan_kind(text):
@@ -92,7 +96,7 @@ def _next_member_code():
 def write_plan(plan):
     """Tulis anggota, pinjaman, dan pembayaran. Panggil di dalam transaction.atomic()."""
     counter = _next_member_code()
-    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0}
+    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0, 'tanggungan': 0}
     for member_plan in plan.members:
         if member_plan.member_id:
             member = Member.objects.get(pk=member_plan.member_id)
@@ -106,7 +110,28 @@ def write_plan(plan):
             created['members'] += 1
         for loan_plan in member_plan.loans:
             _write_loan(member, loan_plan, created)
+    for tanggungan_plan in plan.tanggungan:
+        if not tanggungan_plan.existing:
+            _write_tanggungan(tanggungan_plan, created)
     return created
+
+
+def _tanggungan_key(plan):
+    return f'bulanan-{plan.key}'
+
+
+def _write_tanggungan(plan, created):
+    # Tidak ditautkan ke anggota: nama yang sama belum tentu orang yang sama. Admin bisa memilihnya nanti.
+    tanggungan = Tanggungan(
+        name=plan.row.name[:255], date=plan.loan_date, initial_amount=plan.principal, notes=plan.notes,
+        import_key=_tanggungan_key(plan),
+    )
+    tanggungan.save()
+    created['tanggungan'] += 1
+    for payment in plan.payments:
+        TanggunganPayment(
+            tanggungan=tanggungan, amount=payment.amount, payment_date=payment.date, notes=payment.note,
+        ).save()
 
 
 def _write_loan(member, loan_plan, created):

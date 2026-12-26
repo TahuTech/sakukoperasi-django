@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.contrib.staticfiles import finders
 from django.core.exceptions import ValidationError
+from django.db.models import ProtectedError
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -28,6 +29,8 @@ from .models import (
     SavingsDueRate,
     SavingsProduct,
     SavingsTransaction,
+    Tanggungan,
+    TanggunganPayment,
     next_contract_no,
 )
 
@@ -502,6 +505,75 @@ class ContractNumberTests(KasirTestCase):
         self.assertContains(result, 'Budi Santoso')
         self.assertContains(result, '<strong>Kontrak 1434</strong>', html=True)
         self.assertNotContains(self.client.get(reverse('kasir:cari'), {'q': 'Budi'}), 'Kontrak 1434')
+
+
+class TanggunganTests(KasirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.item = Tanggungan.objects.create(member=self.member, initial_amount=7_654_321, notes='Rahasia pengurus')
+
+    def form(self, **extra):
+        return {
+            'member': self.member.pk, 'name': self.item.name, 'date': '2026-01-01', 'initial_amount': '7654321',
+            'notes': 'x', 'payments-TOTAL_FORMS': 1, 'payments-INITIAL_FORMS': 0, 'payments-0-amount': '',
+            'payments-0-payment_date': str(self.today), 'payments-0-notes': '', **extra,
+        }
+
+    def change_url(self):
+        return reverse('admin:member_tanggungan_change', args=[self.item.pk])
+
+    def test_admin_records_payment_with_officer_and_time(self):
+        self.client.post(self.change_url(), self.form(**{'payments-0-amount': '54321'}))
+        payment = self.item.payments.get()
+        self.assertEqual(payment.recorded_by, self.admin)
+        self.assertIsNotNone(payment.created_at)
+        self.assertEqual(self.item.remaining, 7_600_000)
+
+    def test_overpayment_and_too_small_amount_are_form_errors(self):
+        response = self.client.post(self.change_url(), self.form(**{'payments-0-amount': '7654322'}))
+        self.assertContains(response, 'melebihi sisa tanggungan')
+        TanggunganPayment.objects.create(tanggungan=self.item, amount=1000)
+        response = self.client.post(self.change_url(), self.form(
+            initial_amount='999', **{'payments-TOTAL_FORMS': 0}))
+        self.assertContains(response, 'Tidak boleh kurang dari yang sudah dibayar')
+        with self.assertRaises(ValidationError):
+            TanggunganPayment.objects.create(tanggungan=self.item, amount=7_654_321)
+
+    def test_payments_are_append_only(self):
+        payment = TanggunganPayment.objects.create(tanggungan=self.item, amount=1000)
+        with self.assertRaises(ValidationError):
+            payment.save()
+        with self.assertRaises(ValidationError):
+            payment.delete()
+        with self.assertRaises(ProtectedError):
+            self.item.delete()
+
+    def test_name_or_member_is_required(self):
+        self.assertEqual(self.item.name, self.member.name)
+        with self.assertRaises(ValidationError):
+            Tanggungan.objects.create(initial_amount=1)
+
+    def test_does_not_block_a_loan_and_has_its_own_total(self):
+        loan = self.make_loan()
+        cards = {c['label']: c for c in self.client.get(reverse('admin:index')).context['dashboard_cards']}
+        self.assertEqual(cards['Tanggungan']['money'], 7_654_321)
+        self.assertEqual(cards['Pinjaman berjalan']['money'], loan.total_due)
+
+    def test_hidden_from_kasir_pages_even_for_admin(self):
+        for url in (self.url('anggota'), self.url('angsuran'), reverse('kasir:beranda')):
+            response = self.client.get(url)
+            self.assertNotContains(response, 'Tanggungan')
+            self.assertNotContains(response, '7.654.321')
+
+    def test_staff_with_every_permission_cannot_see_it(self):
+        staff = get_user_model().objects.create_user('pengurus', password='x', is_staff=True)
+        staff.user_permissions.set(Permission.objects.all())
+        self.client.force_login(staff)
+        index = self.client.get(reverse('admin:index'))
+        self.assertNotContains(index, 'Tanggungan')
+        self.assertEqual(self.client.get(self.change_url()).status_code, 403)
+        self.assertEqual(self.client.get(reverse('admin:member_tanggungan_changelist')).status_code, 403)
+        self.assertEqual(self.client.post(self.change_url(), self.form()).status_code, 403)
 
 
 class FooterTests(KasirTestCase):

@@ -78,7 +78,7 @@ class Command(BaseCommand):
         for line in report.excel_check(plan):
             self.stdout.write(line)
         if plan.blockers:
-            self.stdout.write(self.style.ERROR(f'COMMIT AKAN DITOLAK: {len(plan.blockers)} nama anggota sama dengan nama desa.'))
+            self.stdout.write(self.style.ERROR(f'COMMIT AKAN DITOLAK: berkas tidak terbaca dengan benar ({len(plan.blockers)} masalah).'))
         if not commit and plan.unresolved:
             self.stdout.write(f'Butuh keputusan: {len(plan.unresolved)} item (lihat tinjauan.csv).')
 

@@ -14,7 +14,7 @@ from itertools import combinations
 
 from openpyxl.utils import get_column_letter
 
-from .reader import COL_FIRST_PAYMENT
+from .reader import COL_FIRST_PAYMENT, TANGGUNGAN_KEY
 
 MONTHLY_RATE = Decimal('2')  # persen per bulan, flat
 BIG_LOAN = Decimal('10000000')
@@ -141,6 +141,7 @@ class Plan:
     rows_read: int
     blockers: list = field(default_factory=list)  # menolak commit; tidak bisa dilewati dengan keputusan
     swapped_from_row: int | None = None
+    tanggungan: list = field(default_factory=list)  # LoanPlan satu angsuran tanpa bunga; ditulis ke Tanggungan
 
     def creatable_loans(self):
         return [loan for member in self.members for loan in member.loans]
@@ -172,7 +173,8 @@ def _compatible_address(a, b):
 
 def build_plan(sheet, existing_keys, decisions, today, accept_suggestions=False):
     items = Items(decisions or {}, accept_suggestions)
-    loans = _select_rows(sheet.rows, existing_keys, items, today)
+    loan_rows = [row for row in sheet.rows if row.key != TANGGUNGAN_KEY]
+    loans = _select_rows(loan_rows, existing_keys, items, today)
     for loan in loans:
         if not loan.skip_reason:
             _plan_payments(loan, items, today)
@@ -180,11 +182,33 @@ def build_plan(sheet, existing_keys, decisions, today, accept_suggestions=False)
     active = [loan for loan in loans if not loan.skip_reason]
     groups = _group(active, items)
     members = _assemble(groups, items, existing_keys)
+    blockers = _village_names(sheet.rows)
+    tanggungan = _plan_tanggungan([row for row in sheet.rows if row.key == TANGGUNGAN_KEY], items, today, blockers)
     return Plan(
         members=members, loans=loans, items=items.all, unresolved=items.unresolved(), skipped=sheet.skipped,
-        blank_rows=sheet.blank_rows, rows_read=len(sheet.rows), blockers=_village_names(sheet.rows),
-        swapped_from_row=sheet.swapped_from_row,
+        blank_rows=sheet.blank_rows, rows_read=len(sheet.rows), blockers=blockers,
+        swapped_from_row=sheet.swapped_from_row, tanggungan=tanggungan,
     )
+
+
+def _plan_tanggungan(rows, items, today, blockers):
+    """Baris nomor 0 → tanggungan. Pembayarannya dibaca dengan aturan yang sama dengan pinjaman."""
+    if len(rows) > 1:
+        blockers.append(f'Nomor {TANGGUNGAN_KEY} (tanggungan) muncul {len(rows)}x; hanya satu yang dikenali.')
+        return []
+    plans = []
+    for row in rows:
+        if not row.principal or row.principal <= 0 or not row.name_norm or row.loan_date is None:
+            blockers.append(f'Baris {row.excel_row} (tanggungan): nama, tanggal, atau jumlah kosong.')
+            continue
+        amount = row.total or row.principal
+        plan = LoanPlan(row=row, key=row.key, loan_date=row.loan_date, tenor=1, principal=amount,
+                        total_excel=amount, total_rule=amount, installment=amount)
+        plan.notes = f'Tanggungan {row.paren_note[:1].lower()}{row.paren_note[1:]}'.strip()
+        _plan_payments(plan, items, today)
+        _check_remaining(plan, items)
+        plans.append(plan)
+    return plans
 
 
 def _village_names(rows):

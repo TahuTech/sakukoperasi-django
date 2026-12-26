@@ -17,6 +17,7 @@ SHEET = 'Sekarang (2)'
 # Mulai kontrak ini sampai akhir sheet, kolom C berisi NAMA dan D berisi ALAMAT (kebalikan header).
 # Bila kolom di Excel kelak dibetulkan, pengaman "nama = desa" di plan.py menolak commit.
 SWAPPED_FROM_KEY = '1306'
+TANGGUNGAN_KEY = '0'  # baris nomor 0 bukan pinjaman, melainkan tanggungan tutup tahun
 
 
 class SheetError(Exception):

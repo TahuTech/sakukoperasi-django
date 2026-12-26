@@ -16,7 +16,7 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from core.kasir.data import search_members
-from core.models import Jaminan, Loan, LoanPayment, Member, Savings, SavingsTransaction, MemberSavingsAccount
+from core.models import Jaminan, Loan, LoanPayment, Member, MemberSavingsAccount, Savings, SavingsTransaction, Tanggungan
 from core.piutang import importer, reader, report
 from core.piutang.dates import parse_comment, parse_date_text
 from core.piutang.plan import build_plan
@@ -171,6 +171,7 @@ def sample_rows():
         {'no': 1051, 'date': datetime(2021, 1, 5), 'name': 'Fani Ganda', 'tenor': 1, 'loan': Decimal(500000),
          'pay': [(1, 510000, None)]},
         {'no': 0, 'date': datetime(2022, 12, 31), 'name': 'Gita ( Tutup tahun', 'loan': Decimal(27000000)},
+        {'no': 1052, 'date': datetime(2021, 2, 5), 'name': 'Tono Fiktif', 'loan': Decimal(700000)},  # tenor kosong
         # Komentar tanggal tak jelas dan tanggal sebelum pinjaman.
         {'no': 501, 'date': datetime(2023, 1, 1), 'name': 'Hadi Samaran', 'tenor': 6, 'loan': Decimal(600000),
          'pay': [(1, 100000, comment('2023')), (2, 100000, comment('1 Januari 2020')),
@@ -464,7 +465,7 @@ class SwappedColumnTests(_Base):
         with self.assertRaisesMessage(CommandError, 'nama desa'):
             call_command('import_piutang', str(self.path), '--commit', '--terima-saran', '--sudah-backup',
                          '--keluaran', str(folder), stdout=StringIO())
-        self.assertIn('COMMIT DITOLAK: nama anggota', (folder / 'laporan.txt').read_text(encoding='utf-8'))
+        self.assertIn('COMMIT DITOLAK: berkas tidak terbaca', (folder / 'laporan.txt').read_text(encoding='utf-8'))
 
 
 class ManualRemainingTests(_Base):
@@ -515,6 +516,39 @@ class ManualRemainingTests(_Base):
             text = '\n'.join(report.excel_check(self.plan({'sisa:701': decision}, **row)))
             self.assertIn('terbaca: 1', text)
             self.assertIn('Rp 120.000 dari 1 pinjaman', text)
+            self.assertIn('Sisa Tanggungan: Rp 0', text)
+
+
+class TanggunganImportTests(_Base):
+    def rows(self, **extra):
+        return [
+            loan_row(700, 'Lina Rekaan', datetime(2024, 1, 1), sisa=1120000),
+            {'no': 0, 'date': datetime(2022, 12, 31), 'name': 'Gita ( Tutup tahun 9 )', 'loan': Decimal(27000000),
+             'total': 27000000, 'pay': [(1, 22000000, comment('17 april 2023'))], 'sisa': 5000000, **extra},
+        ]
+
+    def test_row_zero_becomes_a_tanggungan_once(self):
+        for _ in range(2):
+            plan, _counts = importer.run(self.make(self.rows()), True)
+        self.assertEqual(plan.items, [])
+        item = Tanggungan.objects.get()
+        self.assertEqual((item.name, item.member, item.notes), ('Gita', None, 'Tanggungan tutup tahun 9'))
+        self.assertEqual((item.initial_amount, item.total_paid, item.remaining), (27000000, 22000000, 5000000))
+        self.assertEqual((item.date, item.payments.get().payment_date), (date(2022, 12, 31), date(2023, 4, 17)))
+        self.assertEqual(Loan.objects.get().legacy_contract_no, '700')
+        self.assertFalse(Member.objects.filter(name='Gita').exists())
+
+    def test_dry_run_reports_both_totals_and_saves_nothing(self):
+        plan, _ = importer.run(self.make(self.rows()), False)
+        text = report.summary(plan, None, False)
+        for expected in ('Rp 1.120.000 dari 1 pinjaman', 'Sisa Tanggungan: Rp 5.000.000', 'keduanya: Rp 6.120.000'):
+            self.assertIn(expected, text)
+        self.assertFalse(Tanggungan.objects.exists())
+
+    def test_incomplete_or_repeated_row_refuses_the_commit(self):
+        for rows in (self.rows(date=None), self.rows() + self.rows()[1:]):
+            with self.assertRaises(importer.ImportRejected):
+                importer.run(self.make(rows), True, None, True)
 
 
 class RenewalTests(_Base):

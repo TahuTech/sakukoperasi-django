@@ -1,5 +1,6 @@
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
+from django.forms import BaseInlineFormSet
 from django.urls import reverse
 from django.utils.html import format_html, format_html_join
 from .member_savings import process_exit, summary
@@ -18,6 +19,8 @@ from .models import (
     SavingsInterestRule,
     SavingsProduct,
     SavingsTransaction,
+    Tanggungan,
+    TanggunganPayment,
     rupiah,
 )
 
@@ -327,6 +330,54 @@ class LoanPenaltyAdmin(admin.ModelAdmin):
         actions = super().get_actions(request)
         actions.pop('delete_selected', None)
         return actions
+
+
+class TanggunganPaymentFormSet(BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        new = sum(form.cleaned_data.get('amount') or 0 for form in self.extra_forms if form.has_changed() and form.is_valid())
+        if new > self.instance.remaining:
+            raise ValidationError(f'Pembayaran melebihi sisa tanggungan ({rupiah(self.instance.remaining)}).')
+
+
+class TanggunganPaymentInline(LoanPaymentInline):
+    model = TanggunganPayment
+    formset = TanggunganPaymentFormSet
+
+
+@admin.register(Tanggungan)
+class TanggunganAdmin(admin.ModelAdmin):
+    """Hanya superuser: model ini tidak punya izin yang bisa diberikan (lihat `default_permissions`)."""
+
+    list_display = ('name', 'member', 'date', 'get_initial', 'get_paid', 'get_remaining', 'notes')
+    list_select_related = ('member',)
+    search_fields = ('name', 'member__name', 'member__id_member', 'notes')
+    autocomplete_fields = ('member',)
+    inlines = (TanggunganPaymentInline,)
+    fields = ('member', 'name', 'date', 'initial_amount', 'notes', 'get_paid', 'get_remaining', 'recorded_by', 'created_at')
+    readonly_fields = ('get_paid', 'get_remaining', 'recorded_by', 'created_at')
+
+    @admin.display(description='Jumlah Awal', ordering='initial_amount')
+    def get_initial(self, obj):
+        return format_rupiah(obj.initial_amount)
+
+    @admin.display(description='Sudah Dibayar')
+    def get_paid(self, obj):
+        return format_rupiah(obj.total_paid)
+
+    @admin.display(description='Sisa')
+    def get_remaining(self, obj):
+        return format_rupiah(obj.remaining)
+
+    def save_model(self, request, obj, form, change):
+        if not change:
+            obj.recorded_by = request.user
+        super().save_model(request, obj, form, change)
+
+    def save_formset(self, request, form, formset, change):
+        for payment in formset.save(commit=False):
+            payment.recorded_by = request.user
+            payment.save()
 
 
 @admin.register(SavingsProduct)

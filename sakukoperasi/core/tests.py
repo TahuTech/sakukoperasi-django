@@ -1209,7 +1209,7 @@ class AdminUiTests(LoanTestMixin, TestCase):
 
     def test_menu_is_grouped_by_domain(self):
         groups = [app['name'] for app in self.client.get('/admin/').context['app_list']]
-        self.assertEqual(groups[:4], ['Anggota', 'Pinjaman', 'Simpanan', 'Pengaturan'])
+        self.assertEqual(groups[:5], ['Anggota', 'Pinjaman', 'Tanggungan', 'Simpanan', 'Pengaturan'])
 
     def test_dashboard_cards(self):
         loan = self.create_weekly(loan_date=date(2026, 1, 1))

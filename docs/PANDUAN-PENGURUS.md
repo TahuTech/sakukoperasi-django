@@ -119,6 +119,13 @@ centang itu hanya untuk yang boleh membuka admin (menu Anggota, Laporan, Pengatu
 | Melihat denda | view loan penalty |
 | Melihat transaksi hari ini | view loan payment, view savings transaction, view loan, view loan penalty |
 
+### Tanggungan (hanya admin)
+
+Admin → *Tanggungan* mencatat kewajiban di luar pinjaman: anggota atau nama, tanggal, jumlah awal, keterangan, dan
+riwayat pembayaran (tidak bisa diubah atau dihapus; petugas dan jam tercatat). Tanpa tenor, bunga, denda, atau jatuh
+tempo, dan tidak menghalangi anggota meminjam. Hanya akun *Superuser status* yang bisa melihatnya; petugas lain tidak bisa
+walau diberi semua izin. Totalnya tampil di dasbor admin, terpisah dari sisa pinjaman, dan tidak tampil di kasir.
+
 ### Impor piutang dari Excel (sekali jalan, oleh pengurus teknis)
 
 Memindahkan berkas `piutang bulanan.xlsx` (sheet "Sekarang (2)") ke aplikasi. Berkas Excel dan laporannya berisi
@@ -148,6 +155,7 @@ Catatan: nomor di kolom A adalah **nomor kontrak**, disimpan di pinjaman dan bis
 kasir/admin. Pinjaman bulanan baru mendapat nomor berikutnya otomatis (mulai 1434); nomor melekat pada pinjaman, bukan
 anggota. Mulai nomor 1306 kolom nama dan alamat di Excel tertukar dan dibalik otomatis; bila masih ada nama yang sama
 dengan nama desa, commit ditolak. Anggota baru diberi ID `IMP-0001`, dst., telepon kosong. Denda (kolom Y) tidak diimpor, hanya dilaporkan.
+Baris nomor 0 (tutup tahun) masuk ke **Tanggungan**, bukan pinjaman.
 Simpanan tidak dibuat. Status pinjaman dihitung aturan aplikasi seperti biasa (total dibayar dibanding angsuran jatuh
 tempo): pinjaman yang masih bersisa lewat jatuh tempo akan berstatus telat walau riwayat bayarnya tanpa tanggal.
 

@@ -41,10 +41,16 @@ def write_loans_csv(plan, path):
 
 def excel_check(plan):
     """Angka mentah Excel untuk dicocokkan, sebelum keputusan tinjauan apa pun diterapkan."""
-    open_rows = [loan.row.calculated for loan in plan.loans if loan.row.calculated and loan.row.calculated > 0]
+    def positive(plans):
+        return [p.row.calculated for p in plans if p.row.calculated and p.row.calculated > 0]
+
+    loans, tanggungan = positive(plan.loans), positive(plan.tanggungan)
     return [
-        f'Baris kontrak terbaca: {plan.rows_read}',
-        f'Total - angsuran yang masih positif: {_money(sum(open_rows, ZERO))} dari {len(open_rows)} pinjaman',
+        f'Baris terbaca: {plan.rows_read}',
+        f'Sisa pinjaman bulanan (total - angsuran yang masih positif): {_money(sum(loans, ZERO))} '
+        f'dari {len(loans)} pinjaman',
+        f'Sisa Tanggungan: {_money(sum(tanggungan, ZERO))}',
+        f'Jumlah keduanya: {_money(sum(loans + tanggungan, ZERO))}',
     ]
 
 
@@ -57,7 +63,7 @@ def summary(plan, counts, committed, backup_path=''):
     if plan.swapped_from_row:
         lines.append(f'Kolom nama dan alamat ditukar mulai baris {plan.swapped_from_row} sampai akhir.')
     if plan.blockers:
-        lines += ['', '== COMMIT DITOLAK: nama anggota sama dengan nama desa ==', *plan.blockers]
+        lines += ['', '== COMMIT DITOLAK: berkas tidak terbaca dengan benar ==', *plan.blockers]
     skipped = [loan for loan in plan.loans if loan.skip_reason]
     existing = [loan for loan in plan.loans if loan.existing]
     lines += [
@@ -88,6 +94,13 @@ def summary(plan, counts, committed, backup_path=''):
     for year in sorted(per_year):
         lines.append(f'{year}: {per_year[year][0]:>4} pinjaman, sisa {_money(per_year[year][1])}')
     lines.append(f'Total sisa: {_money(sum((v[1] for v in per_year.values()), ZERO))}')
+    if plan.unresolved:
+        lines.append('(sementara: item yang belum diputuskan dihitung memakai saran)')
+    if plan.tanggungan:
+        lines += ['', '== Tanggungan (terpisah dari pinjaman) ==']
+    for item in plan.tanggungan:
+        lines.append(f'{item.row.name}: {item.notes}, jumlah awal {_money(item.principal)}, sudah dibayar '
+                     f'{_money(item.paid)}, sisa {_money(item.remaining)}{" (sudah ada, dilewati)" if item.existing else ""}')
 
     statuses = Counter(loan.final_status for loan in creatable if loan.final_status)
     lines += ['', '== Status akhir (aturan aplikasi, dihitung dari total dibayar vs angsuran jatuh tempo) =='] + [
@@ -134,7 +147,7 @@ def summary(plan, counts, committed, backup_path=''):
         lines += ['', '== Baris tanpa nomor kontrak =='] + [f'baris {s.excel_row}: {s.reason}' for s in plan.skipped]
     lines.append('')
     lines.append(
-        'COMMIT DITOLAK: kolom nama/alamat mungkin tertukar, lihat daftar di atas.' if plan.blockers else
+        'COMMIT DITOLAK: berkas tidak terbaca dengan benar, lihat daftar di atas.' if plan.blockers else
         'COMMIT DITOLAK sampai semua item "butuh keputusan" diisi di kolom keputusan (atau pakai --terima-saran; item tanpa saran tetap harus diputuskan sendiri).'
         if plan.unresolved else 'Siap di-commit.'
     )

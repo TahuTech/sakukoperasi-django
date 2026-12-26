@@ -760,6 +760,138 @@ class LoanPenalty(models.Model):
         return result
 
 
+class Tanggungan(models.Model):
+    """
+    Tanggungan di luar pinjaman (mis. selisih tutup tahun): tanpa tenor, bunga, denda, atau jatuh tempo.
+    Tidak menghalangi pinjaman dan tidak ikut total piutang pinjaman.
+    """
+
+    member = models.ForeignKey(
+        Member,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='tanggungan',
+        verbose_name='Anggota',
+        help_text='Kosongkan bila bukan anggota, lalu isi nama.',
+    )
+    name = models.CharField(
+        max_length=255, blank=True, verbose_name='Nama', help_text='Bila kosong, disalin dari anggota.',
+    )
+    date = models.DateField(default=timezone.localdate, verbose_name='Tanggal')
+    initial_amount = models.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        validators=[positive_amount_validator('Jumlah awal')],
+        verbose_name='Jumlah Awal',
+    )
+    notes = models.TextField(blank=True, verbose_name='Keterangan')
+    # Asal baris impor, agar impor ulang tidak menggandakan; kosong untuk yang diinput manual.
+    import_key = models.CharField(max_length=20, blank=True, editable=False)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name='+',
+        verbose_name='Dicatat oleh',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-date', '-created_at']
+        verbose_name = 'Tanggungan'
+        verbose_name_plural = 'Tanggungan'
+        # Tidak ada izin yang bisa diberikan ke petugas: hanya superuser yang lolos has_perm().
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(
+                fields=['import_key'], condition=~Q(import_key=''), name='unique_tanggungan_import_key',
+            ),
+        ]
+
+    def __str__(self):
+        return f'Tanggungan {self.name}'
+
+    @property
+    def total_paid(self):
+        if not self.pk:
+            return Decimal('0')
+        return self.payments.aggregate(total=Sum('amount'))['total'] or Decimal('0')
+
+    @property
+    def remaining(self):
+        return (self.initial_amount or Decimal('0')) - self.total_paid
+
+    def clean(self):
+        if not self.name.strip():
+            if not self.member_id:
+                raise ValidationError('Isi anggota atau nama.')
+            self.name = self.member.name
+        if self.initial_amount and self.remaining < 0:
+            raise ValidationError({
+                'initial_amount': f'Tidak boleh kurang dari yang sudah dibayar ({rupiah(self.total_paid)}).'
+            })
+
+    def save(self, *args, **kwargs):
+        with transaction.atomic():
+            if self.pk:  # kunci agar pembayaran bersamaan tidak melebihi jumlah yang sedang diubah
+                Tanggungan.objects.select_for_update().filter(pk=self.pk).first()
+            self.full_clean()
+            super().save(*args, **kwargs)
+
+
+class TanggunganPayment(models.Model):
+    """Pembayaran tanggungan. Append-only seperti pembayaran pinjaman."""
+
+    IMMUTABLE_MESSAGE = 'Pembayaran tanggungan tidak dapat diubah atau dihapus.'
+
+    tanggungan = models.ForeignKey(
+        Tanggungan, on_delete=models.PROTECT, related_name='payments', verbose_name='Tanggungan',
+    )
+    amount = models.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        validators=[positive_amount_validator('Jumlah pembayaran')],
+        verbose_name='Jumlah Bayar',
+    )
+    payment_date = models.DateField(default=timezone.localdate, verbose_name='Tanggal Bayar')
+    notes = models.TextField(blank=True, verbose_name='Catatan')
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name='+',
+        verbose_name='Petugas',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='Dicatat pada')
+
+    class Meta:
+        ordering = ['-payment_date', '-created_at']
+        verbose_name = 'Pembayaran Tanggungan'
+        verbose_name_plural = 'Pembayaran Tanggungan'
+        default_permissions = ()
+
+    def __str__(self):
+        return f'{rupiah(self.amount)} ({self.payment_date})'
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError(self.IMMUTABLE_MESSAGE)
+        with transaction.atomic():
+            tanggungan = Tanggungan.objects.select_for_update().get(pk=self.tanggungan_id)
+            self.full_clean()
+            if self.amount > tanggungan.remaining:
+                raise ValidationError({'amount': f'Melebihi sisa tanggungan ({rupiah(tanggungan.remaining)}).'})
+            super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(self.IMMUTABLE_MESSAGE)
+
+
 class SavingsProduct(models.Model):
     """
     Jenis simpanan (saat ini: sukarela). Simpanan pokok/wajib nanti ditambahkan sebagai
