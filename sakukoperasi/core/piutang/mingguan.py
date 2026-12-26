@@ -19,7 +19,7 @@ from core.models import Loan, LoanPayment, Member
 
 from . import importer
 from .dates import parse_date_text
-from .plan import ZERO, Items, LoanPlan, MemberPlan, PaymentPlan, Plan, _money, _resolve_overlap, apply_payments
+from .plan import ZERO, Items, LoanPlan, MemberPlan, PaymentPlan, Plan, _money, _resolve_overlap, apply_payments, check_total
 from .reader import PaymentCell, SheetError, _decimal, _text, normalize_text, parse_comment
 
 SHEET = 'Sheet1'
@@ -28,6 +28,8 @@ FEE = Decimal('0.1')
 MAX_LOAN = Decimal('2000000')
 SIMILAR = 0.7
 LAST_COLUMN = 17
+# Tanpa beda-orang: di buku mingguan orang dibedakan lewat id_week di kolom A.
+OVERLAP = 'tetap-ditagih|tutup-lama|lewati-lama'
 DATE = r'\d{4}-\d{2}-\d{2}'
 
 
@@ -47,6 +49,13 @@ class Row:
     remaining: Decimal | None  # kolom "Sisa Pembayaran"
     payments: list = field(default_factory=list)
     odd_cells: list = field(default_factory=list)  # sel angsuran yang bukan angka
+
+    @property
+    def calculated(self):
+        """Pinjaman - jumlah angsuran menurut Excel; None bila nominal kosong."""
+        if self.principal is None:
+            return None
+        return self.principal - sum((cell.amount for cell in self.payments), ZERO)
 
 
 @dataclass
@@ -137,7 +146,8 @@ def _date_choice(items, choice, today, earliest=None):
     return chosen
 
 
-def build_plan(rows, blank, existing_keys, members, decisions, today, accept_suggestions=False):
+def build_plan(rows, blank, existing_keys, members, decisions, today, accept_suggestions=False,
+               expected=None):
     items = Items(decisions or {}, accept_suggestions)
     loans, numbers = [], {}
     for row in rows:
@@ -168,7 +178,7 @@ def build_plan(rows, blank, existing_keys, members, decisions, today, accept_sug
         for loan in group:
             if loan.creatable:
                 _plan_payments(loan, items, today)
-        _resolve_overlap(group, items, 'mingguan')
+        _resolve_overlap(group, items, 'mingguan', OVERLAP)
         creatable = [loan for loan in group if loan.creatable]
         if creatable:
             latest = group[-1].row
@@ -176,8 +186,14 @@ def build_plan(rows, blank, existing_keys, members, decisions, today, accept_sug
                                 member_id=target.pk if target else None)
             member.id_week, member.displaced = number, displaced.pk if displaced else None
             plans.append(member)
+    check_total(items, 'Sisa pinjaman mingguan di Excel', excel_total(loans), expected)
     return Plan(members=plans, loans=loans, items=items.all, unresolved=items.unresolved(), skipped=[],
-                blank_rows=blank, rows_read=len(rows))
+                blank_rows=blank, rows_read=len(rows), kind='mingguan', expected=expected)
+
+
+def excel_total(loans):
+    """Sisa yang masih positif di semua baris Excel, termasuk baris yang dilewati, sebelum keputusan diterapkan."""
+    return sum((loan.row.calculated for loan in loans if loan.row.calculated and loan.row.calculated > 0), ZERO)
 
 
 def _check_row(loan, items, today):
@@ -360,7 +376,7 @@ def _free_numbers(reserved):
 
 def write_plan(plan):
     """Tulis anggota, pinjaman, dan pembayaran. Panggil di dalam transaction.atomic()."""
-    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0}
+    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0, 'tanggungan': 0}
     free = _free_numbers({member.id_week for member in plan.members})
     # Kosongkan dulu semua id_week yang akan dipakai, termasuk milik anggota yang berganti nomor.
     moving = {member.displaced for member in plan.members if member.displaced}
@@ -399,26 +415,29 @@ def _write_loan(member, loan_plan, created):
         sequence=(last.sequence if last else 0) + 1, loan_date=loan_plan.loan_date,
         installment_amount=loan_plan.installment, installment_duration=loan_plan.tenor,
         loan_amount=loan_plan.principal, admin_fee=fee, disbursed_amount=loan_plan.principal - fee,
-        legacy_contract_no=loan_plan.key, notes=f'Impor buku mingguan, baris Excel {loan_plan.row.excel_row}',
+        legacy_contract_no=loan_plan.key,
+        notes='; '.join(filter(None, (f'Impor buku mingguan, baris Excel {loan_plan.row.excel_row}', loan_plan.notes))),
     )
     try:
         loan.save()
     except ValidationError as exc:
         raise ValidationError(f'{loan_plan.key} (baris {loan_plan.row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
+    importer._write_moved(member, loan_plan, created)
     for payment in loan_plan.payments:
         LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
         created['payments'] += 1
 
 
-def make_plan(path, decisions=None, accept_suggestions=False, today=None):
+def make_plan(path, decisions=None, accept_suggestions=False, today=None, expected=None):
     rows, blank = read_sheet(path)
     return build_plan(rows, blank, importer.existing_keys(), existing_members(), decisions,
-                      today or timezone.localdate(), accept_suggestions)
+                      today or timezone.localdate(), accept_suggestions, expected)
 
 
-def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
-    return importer.execute(make_plan(path, decisions, accept_suggestions), commit, backup, write_plan,
+def run(path, commit, decisions=None, accept_suggestions=False, backup=None, expected=None):
+    importer.require_total(commit, expected)
+    return importer.execute(make_plan(path, decisions, accept_suggestions, expected=expected), commit, backup, write_plan,
                             importer.finish_loans)
 
 

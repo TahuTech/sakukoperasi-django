@@ -3,7 +3,7 @@
 import csv
 from collections import Counter, defaultdict
 
-from .plan import ZERO, _money
+from .plan import ZERO, _money, total_line
 
 REVIEW_COLUMNS = ['kunci', 'kode', 'baris_excel', 'no_kontrak', 'nama', 'masalah', 'perlu_keputusan',
                   'pilihan', 'saran', 'keputusan']
@@ -45,10 +45,14 @@ def excel_check(plan):
         return [p.row.calculated for p in plans if p.row.calculated and p.row.calculated > 0]
 
     loans, tanggungan = positive(plan.loans), positive(plan.tanggungan)
-    return [
+    lines = [
         f'Baris terbaca: {plan.rows_read}',
-        f'Sisa pinjaman bulanan (total - angsuran yang masih positif): {_money(sum(loans, ZERO))} '
+        f'Sisa pinjaman {plan.kind} (total - angsuran yang masih positif): {_money(sum(loans, ZERO))} '
         f'dari {len(loans)} pinjaman',
+    ]
+    if plan.kind != 'bulanan':
+        return [*lines, total_line(sum(loans, ZERO), plan.expected)]
+    return lines + [
         f'Sisa Tanggungan: {_money(sum(tanggungan, ZERO))}',
         f'Jumlah keduanya: {_money(sum(loans + tanggungan, ZERO))}',
     ]
@@ -165,6 +169,7 @@ def summary(plan, counts, committed, backup_path='', title='LAPORAN IMPOR PIUTAN
     lines.append(
         'COMMIT DITOLAK: berkas tidak terbaca dengan benar, lihat daftar di atas.' if plan.blockers else
         'COMMIT DITOLAK sampai semua item "butuh keputusan" diisi di kolom keputusan (atau pakai --terima-saran; item tanpa saran tetap harus diputuskan sendiri).'
-        if plan.unresolved else 'Siap di-commit.'
+        if plan.unresolved else 'COMMIT DITOLAK sampai --total-harapan diberikan.'
+        if plan.kind != 'bulanan' and plan.expected is None else 'Siap di-commit.'
     )
     return '\n'.join(lines) + '\n'

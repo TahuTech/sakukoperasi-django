@@ -168,9 +168,13 @@ tempo): pinjaman yang masih bersisa lewat jatuh tempo akan berstatus telat walau
 Langkahnya sama (dry-run, isi `tinjauan.csv`, ulangi, lalu `--commit --keputusan tinjauan.csv`):
 
 ```
-SakuKoperasi.exe impor-mingguan "Buku Piutang Mingguan 2025.xlsx" --dry-run --keluaran laporan-impor-mingguan
-SakuKoperasi.exe impor-tabungan "Tabungan Nasabah 2025.xlsx" --dry-run --keluaran laporan-impor-tabungan
+SakuKoperasi.exe impor-mingguan "Buku Piutang Mingguan 2025.xlsx" --dry-run --total-harapan 1.000.000 --keluaran laporan-impor-mingguan
+SakuKoperasi.exe impor-tabungan "Tabungan Nasabah 2025.xlsx" --dry-run --total-harapan 1.000.000 --keluaran laporan-impor-tabungan
 ```
+
+`--total-harapan` diisi total menurut Excel (angka di atas hanya contoh) dan **wajib untuk commit**. Mingguan: jumlah sisa
+pinjaman di semua baris, termasuk yang dilewati. Tabungan: total saldo akhir nasabah yang diimpor. Bila tidak sama, commit
+ditolak walau memakai `--terima-saran`.
 
 **Mingguan** (Sheet1): kolom A adalah ID Mingguan. Tanggal bayar dibaca dari komentar sel; yang tidak terbaca dijumlahkan
 menjadi satu pembayaran "saldo awal". Nomor tidak sah, nominal kosong, nomor sama dengan nama berbeda, tanggal pinjam
@@ -179,9 +183,8 @@ kosong atau sesudah tanggal bayar, dan tahun yang mustahil masuk tinjauan. Bagia
 anggota lain di aplikasi, pilihan `tukar` memberi anggota lama itu nomor baru.
 
 **Tabungan** (blok "KARTU SIMPANAN TAHUN 2026"): tiap nasabah mendapat rekening `SJ-001` dst. berisi saldo awal per
-1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal hari impor. Total saldo
-akhir harus sama dengan target (bawaan 136005000, `--total-harapan`); bila tidak, commit ditolak walau memakai
-`--terima-saran`. "Kas Jaga" tidak diimpor. Nasabah bersaldo akhir 0, atau yang namanya hanya ada di kartu 2025, dianggap
+1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal hari impor.
+"Kas Jaga" tidak diimpor. Nasabah bersaldo akhir 0, atau yang namanya hanya ada di kartu 2025, dianggap
 sudah tutup dan tidak dibuatkan rekening; `--perlu-dicek "Nama"` tetap mengimpornya dengan saldo 2025 dan tanda
 "PERLU DICEK".
 

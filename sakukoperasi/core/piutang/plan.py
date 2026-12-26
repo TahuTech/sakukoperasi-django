@@ -26,6 +26,7 @@ ZERO = Decimal('0')
 # Keputusan gabung sebagian: "gabung:1114+1401", beberapa kelompok dipisah koma.
 PARTIAL = r'gabung:[0-9A-Z-]+(?:\+[0-9A-Z-]+)+(?:,[0-9A-Z-]+(?:\+[0-9A-Z-]+)+)*'
 MERGE_CHOICES = 'gabung|pisah|' + PARTIAL
+OVERLAP_CHOICES = 'tetap-ditagih|beda-orang|tutup-lama|lewati-lama'
 OPENING_NOTE = 'Saldo awal hasil impor (riwayat tanpa tanggal)'
 
 
@@ -169,6 +170,8 @@ class Plan:
     rows_read: int
     blockers: list = field(default_factory=list)  # menolak commit; tidak bisa dilewati dengan keputusan
     swapped_from_row: int | None = None
+    kind: str = 'bulanan'
+    expected: Decimal | None = None  # target dari --total-harapan (mingguan)
     tanggungan: list = field(default_factory=list)  # LoanPlan satu angsuran tanpa bunga; ditulis ke Tanggungan
 
     def creatable_loans(self):
@@ -191,6 +194,23 @@ class _Groups:
 
 def _money(value):
     return f'Rp {value:,.0f}'.replace(',', '.')
+
+
+def check_total(items, label, total, expected):
+    """Bandingkan dengan target dari pemanggil (`--total-harapan`); None = belum diberikan, tidak diperiksa."""
+    if expected is None or total == expected:
+        return
+    # Tanpa saran: tidak ikut diterima oleh --terima-saran.
+    items.add('total-beda', f'total:{total:.0f}:{expected:.0f}', [], '',
+              f'{label} {_money(total)} tidak sama dengan target {_money(expected)} (selisih '
+              f'{_money(total - expected)}).', '', True, r'terima')
+
+
+def total_line(total, expected):
+    if expected is None:
+        return 'Target: belum diberikan (--total-harapan); wajib untuk commit.'
+    return f'Target: {_money(expected)} -> ' + (
+        'COCOK' if total == expected else f'TIDAK COCOK, selisih {_money(total - expected)}')
 
 
 def _compatible_address(a, b):
@@ -602,7 +622,7 @@ def _assemble(groups, items, existing_keys):
     return members
 
 
-def _resolve_overlap(group, items, kind='bulanan'):
+def _resolve_overlap(group, items, kind='bulanan', choices=OVERLAP_CHOICES):
     """
     Database hanya mengizinkan satu pinjaman sejenis yang belum lunas per anggota, dan pinjaman dibuat berurutan:
     setiap kontrak yang sudah punya kontrak lebih baru harus sudah lunas. Yang belum, perlu keputusan.
@@ -617,7 +637,7 @@ def _resolve_overlap(group, items, kind='bulanan'):
             'tumpang-tindih', f'tumpang:{loan.key}', [loan.row, newest.row], loan.row.name,
             f'Kontrak lama {loan.key} masih bersisa {_money(loan.remaining)} padahal sudah ada kontrak lebih baru '
             f'({newest.key}) untuk orang yang sama. Aplikasi hanya mengizinkan satu pinjaman {kind} berjalan per anggota.',
-            '', True, r'tetap-ditagih|beda-orang|tutup-lama|lewati-lama',
+            '', True, choices,
         )
         later = next(other for other in live if (other.loan_date, other.row.excel_row) > (loan.loan_date, loan.row.excel_row))
         if choice == 'lewati-lama':

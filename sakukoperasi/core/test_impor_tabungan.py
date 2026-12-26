@@ -2,6 +2,7 @@
 
 import csv
 import tempfile
+from argparse import ArgumentTypeError
 from datetime import date
 from decimal import Decimal
 from io import StringIO
@@ -14,6 +15,7 @@ from django.db import transaction
 from django.test import TestCase
 
 from core import tabungan_impor
+from core.management.commands._impor import rupiah_argument
 from core.models import Nasabah, Savings, SavingsInterestRule, SavingsProduct, SavingsTransaction
 from core.piutang import importer
 from core.piutang.reader import SheetError
@@ -83,8 +85,20 @@ class SavingsImportTests(TestCase):
         items = self.blocked(expected=Decimal(9999), accept=True)
         self.assertEqual([item.code for item in items], ['total-beda'])
 
-    def test_default_expected_total(self):
-        self.assertEqual(tabungan_impor.EXPECTED_TOTAL, 136_005_000)
+    def test_commit_needs_an_expected_total(self):
+        with self.assertRaisesMessage(importer.ImportFailed, '--total-harapan'):
+            self.run_import(expected=None)
+        plan, counts = self.run_import(expected=None, commit=False)
+        self.assertNotIn('Siap di-commit', tabungan_impor.summary(plan, counts, False))
+        self.assertEqual(plan.items and [i.code for i in plan.items if i.needs_decision], [])
+        self.assertEqual(Savings.objects.count(), 0)
+
+    def test_expected_total_accepts_rupiah_but_not_ambiguous_numbers(self):
+        for text in ('1500000', '1.500.000', 'Rp 1.500.000'):
+            self.assertEqual(rupiah_argument(text), 1_500_000)
+        for text in ('1.500.00', '1,500,000', '1500000.5', 'abc', ''):
+            with self.assertRaises(ArgumentTypeError):
+                rupiah_argument(text)
 
     def test_customer_whose_balance_does_not_add_up_goes_to_review(self):
         data = [*THIS_YEAR, ('Dewi Karangan', 100, 50, 0, 999)]
@@ -153,9 +167,9 @@ class SavingsImportTests(TestCase):
         build(self.path)
         folder = Path(self.tmp.name) / 'laporan'
         call_command('import_tabungan', str(self.path), '--dry-run', '--perlu-dicek', 'Gani Rekaan',
-                     '--keluaran', str(folder), stdout=StringIO())
+                     '--total-harapan', '9.999', '--keluaran', str(folder), stdout=StringIO())
         text = (folder / 'laporan.txt').read_text(encoding='utf-8')
         self.assertIn('TOTAL SALDO AKHIR SEMUA NASABAH: Rp 2.400', text)
-        self.assertIn('Seharusnya: Rp 136.005.000 -> TIDAK COCOK', text)
+        self.assertIn('Target: Rp 9.999 -> TIDAK COCOK, selisih Rp -7.599', text)
         with open(folder / 'tinjauan.csv', newline='', encoding='utf-8-sig') as handle:
             self.assertIn('total-beda', {row['kode'] for row in csv.DictReader(handle)})

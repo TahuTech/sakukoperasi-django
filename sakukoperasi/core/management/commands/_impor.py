@@ -1,5 +1,8 @@
 """Alur bersama semua perintah impor Excel: dry-run/commit, keputusan, backup, dan folder laporan."""
 
+import re
+from argparse import ArgumentTypeError
+from decimal import Decimal
 from pathlib import Path
 
 from django.conf import settings
@@ -11,8 +14,21 @@ from core.piutang import importer
 from core.piutang.reader import SheetError
 
 
+def rupiah_argument(text):
+    """Menerima 1500000, 1.500.000, atau Rp 1.500.000. Pemisah yang meragukan ditolak, bukan ditebak."""
+    value = re.sub(r'^rp\.?\s*', '', text.strip(), flags=re.IGNORECASE)
+    if not re.fullmatch(r'\d+|\d{1,3}(?:\.\d{3})+', value):
+        raise ArgumentTypeError(f'"{text}" bukan nominal rupiah; contoh: 1500000 atau 1.500.000')
+    return Decimal(value.replace('.', ''))
+
+
 class ImportCommand(BaseCommand):
     file_help = 'Berkas .xlsx'
+    total_help = ''  # bila diisi, perintah menerima --total-harapan (wajib saat commit)
+
+    def console_lines(self, plan):
+        """Ringkasan yang langsung ditampilkan di layar."""
+        return []
 
     def run_import(self, path, commit, decisions, options, backup):
         """Mengembalikan (plan, counts)."""
@@ -32,6 +48,9 @@ class ImportCommand(BaseCommand):
         parser.add_argument('--keluaran', help='Folder laporan (default: laporan-impor-<waktu> di folder data)')
         parser.add_argument('--sudah-backup', action='store_true',
                             help='Wajib untuk commit di PostgreSQL: backup dibuat sendiri dengan pg_dump')
+        if self.total_help:
+            parser.add_argument('--total-harapan', type=rupiah_argument, metavar='RUPIAH',
+                                help=f'{self.total_help}; wajib untuk commit')
 
     def handle(self, *args, **options):
         path = Path(options['file'])
@@ -59,12 +78,19 @@ class ImportCommand(BaseCommand):
             plan, counts = self.run_import(path, commit, decisions, options, backup)
         except SheetError as exc:
             raise CommandError(str(exc)) from exc
+        except importer.ImportRejected as exc:
+            folder = self._folder(options)
+            self.write_reports(folder, exc.plan, None, False, '')
+            raise CommandError(
+                f'Commit ditolak, tidak ada yang masuk: {exc}\n' + '\n'.join(exc.blockers[:20]) + f'\nLaporan: {folder}'
+            ) from exc
         except importer.ImportBlocked as exc:
             folder = self._folder(options)
             self.write_reports(folder, exc.plan, None, False, '')
             raise CommandError(
                 f'Commit ditolak, tidak ada yang masuk: {len(exc.items)} item tinjauan belum diputuskan. '
-                'Isi kolom "keputusan" di tinjauan.csv lalu ulangi dengan --keputusan, atau pakai --terima-saran. '
+                'Isi kolom "keputusan" di tinjauan.csv lalu ulangi dengan --keputusan, atau pakai --terima-saran '
+                '(item tanpa saran tetap harus diputuskan sendiri). '
                 f'Laporan: {folder}'
             ) from exc
         except importer.ImportFailed as exc:
@@ -75,6 +101,11 @@ class ImportCommand(BaseCommand):
         style = self.style.SUCCESS if commit else self.style.WARNING
         self.stdout.write(style('COMMIT selesai.' if commit else 'DRY-RUN selesai, tidak ada data yang disimpan.'))
         self.stdout.write(f'Laporan: {folder}')
+        for line in self.console_lines(plan):
+            self.stdout.write(line)
+        if plan.blockers:
+            self.stdout.write(self.style.ERROR(
+                f'COMMIT AKAN DITOLAK: berkas tidak terbaca dengan benar ({len(plan.blockers)} masalah).'))
         if not commit and plan.unresolved:
             self.stdout.write(f'Butuh keputusan: {len(plan.unresolved)} item (lihat tinjauan.csv).')
 

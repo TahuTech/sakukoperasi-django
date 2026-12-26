@@ -13,7 +13,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
 
-from core.models import Loan, LoanPayment, Member
+from core.models import Loan, LoanPayment, Member, Tanggungan
 from core.piutang import importer, mingguan
 from core.piutang.reader import SheetError
 
@@ -78,7 +78,9 @@ class WeeklyImportTests(TestCase):
 
     def run_import(self, data=None, commit=True, decisions=None, accept=True, backup=None):
         build(self.path, data or rows())
-        return mingguan.run(self.path, commit, decisions, accept, backup)
+        # Target = sisa di Excel dari data uji itu sendiri; pemeriksaannya diuji terpisah di bawah.
+        total = sum(max(r['loan'] - sum(p[1] for p in r['pay']), 0) for r in data or rows() if isinstance(r['loan'], int))
+        return mingguan.run(self.path, commit, decisions, accept, backup, total)
 
     def items(self, plan, code):
         return [item for item in plan.items if item.code == code]
@@ -149,11 +151,35 @@ class WeeklyImportTests(TestCase):
     def test_overlapping_open_loans_go_to_review(self):
         data = [row(5, datetime(2025, 1, 1), 'Hadi Samaran', 500000), row(5, datetime(2025, 6, 1), 'Hadi Samaran', 500000)]
         with self.assertRaises(importer.ImportBlocked) as ctx:
-            self.run_import(data, accept=False)
-        self.assertEqual([item.code for item in ctx.exception.items], ['tumpang-tindih'])
-        self.run_import(data)
+            self.run_import(data, accept=True)  # tidak punya saran
+        item, = ctx.exception.items
+        self.assertEqual((item.key, item.choices), ('tumpang:M005-20250101', 'tetap-ditagih / tutup-lama / lewati-lama'))
+        self.run_import(data, decisions={item.key: 'tutup-lama'})
         self.assertEqual(self.loan('M005-20250101').status, Loan.LoanStatus.LUNAS)
         self.assertIn('Ditutup saat impor', self.loan('M005-20250101').payments.get().notes)
+
+    def test_old_loan_still_billed_moves_to_tanggungan(self):
+        data = [row(5, datetime(2025, 1, 1), 'Hadi Samaran', 500000, (1, 50000, None)),
+                row(5, datetime(2025, 6, 1), 'Hadi Samaran', 500000)]
+        for _ in range(2):
+            self.run_import(data, decisions={'tumpang:M005-20250101': 'tetap-ditagih'})
+        item, old = Tanggungan.objects.get(), self.loan('M005-20250101')
+        self.assertEqual((item.member, item.remaining), (old.member, 450000))
+        self.assertEqual(old.status, Loan.LoanStatus.LUNAS)
+        self.assertIn('Sisa dipindah ke Tanggungan', old.notes)
+
+    def test_total_must_be_given_and_must_match(self):
+        data = [row(5, datetime(2025, 1, 1), 'Hadi Samaran', 500000), row(6, None, 'Ira Fiktif', 300000)]
+        build(self.path, data)
+        with self.assertRaisesMessage(importer.ImportFailed, '--total-harapan'):
+            mingguan.run(self.path, True, None, True)
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            mingguan.run(self.path, True, None, True, None, Decimal(500000))
+        self.assertEqual([item.code for item in ctx.exception.items], ['total-beda'])
+        self.assertEqual(Loan.objects.count(), 0)
+        # Baris yang dilewati (tanpa tanggal) tetap ikut dihitung, sama seperti di Excel.
+        mingguan.run(self.path, True, None, True, None, Decimal(800000))
+        self.assertEqual(Loan.objects.count(), 1)
 
     def test_dry_run_and_open_items_save_nothing(self):
         backup = mock.Mock()
@@ -214,8 +240,12 @@ class WeeklyImportTests(TestCase):
     def test_command_writes_reports(self):
         build(self.path, rows())
         folder = Path(self.tmp.name) / 'laporan'
-        call_command('import_piutang_mingguan', str(self.path), '--dry-run', '--keluaran', str(folder), stdout=StringIO())
+        out = StringIO()
+        call_command('import_piutang_mingguan', str(self.path), '--dry-run', '--keluaran', str(folder), stdout=out)
+        self.assertIn('Target: belum diberikan', out.getvalue())
         self.assertEqual({p.name for p in folder.iterdir()}, {'laporan.txt', 'tinjauan.csv', 'pinjaman.csv'})
         self.assertIn('PIUTANG MINGGUAN', (folder / 'laporan.txt').read_text(encoding='utf-8'))
-        with self.assertRaisesMessage(CommandError, 'Commit ditolak'):
-            call_command('import_piutang_mingguan', str(self.path), '--commit', '--keluaran', str(folder), stdout=StringIO())
+        for extra, message in (((), '--total-harapan'), (('--total-harapan', '1.000'), 'Commit ditolak')):
+            with self.assertRaisesMessage(CommandError, message):
+                call_command('import_piutang_mingguan', str(self.path), '--commit', '--keluaran', str(folder), *extra,
+                             stdout=StringIO())

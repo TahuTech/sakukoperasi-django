@@ -12,7 +12,7 @@ from django.test import TestCase
 from core.models import Loan, LoanRateTable, LoanRule, Member
 
 AMOUNTS = [200_000, 500_000, 800_000, 1_000_000, 1_200_000, 1_500_000, 2_000_000]
-migrate_rates = import_module('core.migrations.0022_weekly_rates').add_weekly_rates
+migrate_rates = import_module('core.migrations.0024_weekly_rates').add_weekly_rates
 
 
 class WeeklyRateTests(TestCase):

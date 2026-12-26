@@ -9,9 +9,13 @@ class Command(ImportCommand):
         'item tinjauan sudah diputuskan.'
     )
     file_help = 'Berkas .xlsx buku piutang mingguan'
+    total_help = 'Total sisa pinjaman di semua baris Excel'
 
     def run_import(self, path, commit, decisions, options, backup):
-        return mingguan.run(path, commit, decisions, options['terima_saran'], backup)
+        return mingguan.run(path, commit, decisions, options['terima_saran'], backup, options['total_harapan'])
+
+    def console_lines(self, plan):
+        return report.excel_check(plan) + report.overlap_totals(plan)
 
     def write_reports(self, folder, plan, counts, committed, backup_path):
         report.write_review_csv(plan, folder / 'tinjauan.csv')

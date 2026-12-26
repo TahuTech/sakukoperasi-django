@@ -134,6 +134,16 @@ def _write_tanggungan(plan, created):
         ).save()
 
 
+def _write_moved(member, loan_plan, created):
+    """Sisa pinjaman lama yang diputuskan "tetap-ditagih"."""
+    if loan_plan.moved_amount:
+        Tanggungan(
+            member=member, date=loan_plan.moved_on, initial_amount=loan_plan.moved_amount,
+            notes=f'Sisa pinjaman lama, nomor kontrak {loan_plan.key}', import_key=f'kontrak-{loan_plan.key}',
+        ).save()
+        created['tanggungan'] += 1
+
+
 def _write_loan(member, loan_plan, created):
     row = loan_plan.row
     jaminan = None
@@ -156,12 +166,7 @@ def _write_loan(member, loan_plan, created):
     except ValidationError as exc:
         raise ValidationError(f'Kontrak {loan_plan.key} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
-    if loan_plan.moved_amount:
-        Tanggungan(
-            member=member, date=loan_plan.moved_on, initial_amount=loan_plan.moved_amount,
-            notes=f'Sisa pinjaman lama, nomor kontrak {loan_plan.key}', import_key=f'kontrak-{loan_plan.key}',
-        ).save()
-        created['tanggungan'] += 1
+    _write_moved(member, loan_plan, created)
     for payment in loan_plan.payments:
         LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
         created['payments'] += 1
@@ -198,6 +203,11 @@ def execute(plan, commit, backup, write, finish=None):
     if outcome['error']:
         raise ImportFailed(f'Impor dibatalkan, tidak ada data yang masuk: {outcome["error"]}')
     return plan, outcome['counts']
+
+
+def require_total(commit, expected):
+    if commit and expected is None:
+        raise ImportFailed('Commit wajib menyertakan --total-harapan (total menurut Excel).')
 
 
 def finish_loans(plan):

@@ -17,12 +17,11 @@ from django.utils import timezone
 
 from core.models import Nasabah, Savings, SavingsInterestRule, SavingsProduct, SavingsTransaction
 from core.piutang import importer
-from core.piutang.plan import ZERO, Items, _money
+from core.piutang.plan import ZERO, Items, _money, check_total, total_line
 from core.piutang.reader import SheetError, _decimal, _text, normalize_text
 
 YEAR = 2026
 OPENING_DATE = date(YEAR, 1, 1)
-EXPECTED_TOTAL = Decimal('136005000')
 PREFIX = 'SJ-'
 SUMMARY_TEXT = 'ringkasan tahunan, bukan transaksi per tanggal'
 NOTE_OPENING = f'Saldo awal {YEAR} hasil impor'
@@ -76,8 +75,9 @@ class Account:
 class SavingsPlan:
     accounts: list
     items: list
-    expected: Decimal
+    expected: Decimal | None
     unresolved: list = field(default_factory=list)
+    blockers: list = field(default_factory=list)
 
     @property
     def included(self):
@@ -144,7 +144,7 @@ def imported_accounts():
     }
 
 
-def build_plan(blocks, decisions, accept_suggestions=False, expected=EXPECTED_TOTAL, check_names=()):
+def build_plan(blocks, decisions, accept_suggestions=False, expected=None, check_names=()):
     items = Items(decisions or {}, accept_suggestions)
     rows, previous = blocks[YEAR], {row.name_norm: row for row in blocks.get(YEAR - 1, []) if row.name_norm}
     imported, accounts = imported_accounts(), []
@@ -168,11 +168,7 @@ def build_plan(blocks, decisions, accept_suggestions=False, expected=EXPECTED_TO
 
     plan = SavingsPlan(accounts, items.all, expected)
     _check_interest(items)
-    if plan.total != expected:
-        # Tanpa saran: tidak ikut diterima oleh --terima-saran.
-        items.add('total-beda', f'total:{plan.total:.0f}', [], '',
-                  f'Total saldo akhir {_money(plan.total)} tidak sama dengan {_money(expected)} (selisih '
-                  f'{_money(plan.total - expected)}).', '', True, r'terima')
+    check_total(items, 'Total saldo akhir', plan.total, expected)
     plan.unresolved = items.unresolved()
     return plan
 
@@ -321,8 +317,9 @@ def write_plan(plan):
     return counts
 
 
-def run(path, commit, decisions=None, accept_suggestions=False, backup=None, expected=EXPECTED_TOTAL,
+def run(path, commit, decisions=None, accept_suggestions=False, backup=None, expected=None,
         check_names=()):
+    importer.require_total(commit, expected)
     plan = build_plan(read_blocks(path), decisions, accept_suggestions, expected, check_names)
     return importer.execute(plan, commit, backup, write_plan)
 
@@ -357,7 +354,6 @@ def _table(accounts):
 
 def summary(plan, counts, committed, backup_path=''):
     included = plan.included
-    match = plan.total == plan.expected
     lines = ['LAPORAN IMPOR TABUNGAN SUKARELA',
              f'Mode: {"COMMIT (data masuk)" if committed else "DRY-RUN (tidak ada yang disimpan)"}']
     if backup_path:
@@ -365,8 +361,7 @@ def summary(plan, counts, committed, backup_path=''):
     lines += [
         '', '== Total ==',
         f'TOTAL SALDO AKHIR SEMUA NASABAH: {_money(plan.total)}',
-        f'Seharusnya: {_money(plan.expected)} -> ' + (
-            'COCOK' if match else f'TIDAK COCOK, selisih {_money(plan.total - plan.expected)}'),
+        total_line(plan.total, plan.expected),
         f'Saldo awal {_money(sum((a.row.opening for a in included), ZERO))}, masuk '
         f'{_money(sum((a.row.deposit for a in included), ZERO))}, keluar '
         f'{_money(sum((a.row.withdrawal for a in included), ZERO))}',
@@ -384,5 +379,5 @@ def summary(plan, counts, committed, backup_path=''):
     lines += [f'[{item.code}] {"BUTUH KEPUTUSAN: " if item.unresolved else ""}{item.name + ": " if item.name else ""}'
               f'{item.issue} {item.error}'.rstrip() for item in plan.items]
     lines += ['', 'COMMIT DITOLAK sampai semua item "butuh keputusan" diisi di kolom keputusan.' if plan.unresolved
-              else 'Siap di-commit.']
+              else 'COMMIT DITOLAK sampai --total-harapan diberikan.' if plan.expected is None else 'Siap di-commit.']
     return '\n'.join(lines) + '\n'

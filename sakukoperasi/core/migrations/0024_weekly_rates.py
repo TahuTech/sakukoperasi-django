@@ -31,7 +31,7 @@ def add_weekly_rates(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('member', '0021_loan_legacy_contract'),
+        ('member', '0023_tanggungan'),
     ]
 
     operations = [
