@@ -10,16 +10,20 @@ from pathlib import Path
 from unittest import mock
 
 import openpyxl
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.db import transaction
 from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
 
 from core import tabungan_impor
 from core.management.commands._impor import rupiah_argument
-from core.models import Nasabah, Savings, SavingsInterestRule, SavingsProduct, SavingsTransaction
+from core.models import Loan, LoanPayment, Member, MemberSavingsAccount, Nasabah, Savings, SavingsInterestRule, SavingsProduct, SavingsTransaction
 from core.piutang import importer
 from core.piutang.reader import SheetError
 
+ORDER = {'urutan': 'lanjut'}  # tes ini tidak mengimpor pinjaman lebih dulu
 IMPORT_DAY = date(2026, 12, 24)
 LAST_YEAR = [('Kas Jaga', 900, 0, 0, 900), ('Andi Contoh', 1000, 0, 0, 1000), ('Gani Rekaan ', 0, 400, 0, 400)]
 THIS_YEAR = [('Kas Jaga', 900, None, 100, 800), ('Andi Contoh', 1000, 500, 200, 1300), ('Budi Fiktif', None, 700, None, 700),
@@ -51,7 +55,7 @@ class SavingsImportTests(TestCase):
     def run_import(self, commit=True, decisions=None, accept=False, expected=TOTAL, today=IMPORT_DAY, backup=None, **data):
         build(self.path, **data)
         with mock.patch('django.utils.timezone.localdate', return_value=today):
-            return tabungan_impor.run(self.path, commit, decisions, accept, backup, expected, ['gani rekaan'])
+            return tabungan_impor.run(self.path, commit, {**ORDER, **(decisions or {})}, accept, backup, expected, ['gani rekaan'])
 
     def blocked(self, **kwargs):
         with self.assertRaises(importer.ImportBlocked) as ctx:
@@ -90,7 +94,7 @@ class SavingsImportTests(TestCase):
             self.run_import(expected=None)
         plan, counts = self.run_import(expected=None, commit=False)
         self.assertNotIn('Siap di-commit', tabungan_impor.summary(plan, counts, False))
-        self.assertEqual(plan.items and [i.code for i in plan.items if i.needs_decision], [])
+        self.assertEqual(plan.unresolved, [])
         self.assertEqual(Savings.objects.count(), 0)
 
     def test_expected_total_accepts_rupiah_but_not_ambiguous_numbers(self):
@@ -152,6 +156,84 @@ class SavingsImportTests(TestCase):
         self.assertEqual((item.code, item.suggestion), ('nasabah-sama-nama', 'baru'))
         self.run_import(decisions={item.key: 'gabung'})
         self.assertEqual(known.rekening.get().account_number, 'SJ-008')
+
+    def member(self, name, code='IMP-0007', contract='950'):
+        member = Member.objects.create(id_member=code, name=name, address='Dusun Mawar')
+        loan = Loan.objects.create(
+            member=member, loan_number=member.id_month, legacy_contract_no=contract, loan_date=date(2025, 1, 1),
+            loan_amount=1000, installment_amount=1000, installment_duration=1)
+        LoanPayment.objects.create(loan=loan, amount=1000)
+        return member
+
+    def test_every_customer_gets_a_member_without_mandatory_account(self):
+        plan, counts = self.run_import()
+        self.assertEqual(counts['members'], 3)
+        self.assertEqual(set(Nasabah.objects.values_list('member__name', flat=True)),
+                         {'Andi Contoh', 'Budi Fiktif', 'Gani Rekaan'})
+        self.assertFalse(MemberSavingsAccount.objects.exists())
+        self.assertIn('Andi Contoh -> IMP-0001 (baru)', tabungan_impor.summary(plan, counts, True))
+
+    def test_similar_member_is_offered_never_guessed(self):
+        member = self.member('Andy Contoh / Rini')
+        item, = self.blocked(accept=True)
+        self.assertEqual((item.code, item.suggestion), ('hubungkan-anggota', ''))
+        self.assertEqual(item.choices, 'hubungkan:IMP-0007 / anggota-baru')
+        self.assertIn('(Dusun Mawar; pinjaman bulanan 950)', item.issue)
+        self.run_import(decisions={item.key: 'hubungkan:IMP-0007'})
+        self.assertEqual(member.nasabah.rekening.get().balance, 1300)
+        self.assertEqual(Member.objects.count(), 3)
+        plan, counts = self.run_import()  # diulang: tidak ditanya dan tidak ditambah lagi
+        self.assertEqual((plan.unresolved, counts['members'], Member.objects.count()), ([], 0, 3))
+
+    def test_choosing_a_new_member_keeps_both(self):
+        self.member('Andi Contoh')
+        item, = self.blocked()
+        self.run_import(decisions={item.key: 'anggota-baru'})
+        self.assertEqual(Member.objects.filter(name='Andi Contoh').count(), 2)
+
+    def test_member_who_already_saves_cannot_get_a_second_account(self):
+        member = self.member('Andi Contoh')
+        product = SavingsProduct.objects.get(code='sukarela')
+        Savings.objects.create(account_number='TAB-1', nasabah=Nasabah.objects.create(member=member), product=product)
+        build(self.path)
+        plan = tabungan_impor.build_plan(tabungan_impor.read_blocks(self.path), ORDER)
+        item, = plan.unresolved
+        self.assertEqual(item.choices, 'anggota-baru / lewati')
+        self.assertIn('sudah punya rekening sukarela', item.issue)
+
+    def test_accounts_from_an_older_import_are_linked(self):
+        self.run_import()
+        Nasabah.objects.update(member=None)
+        Member.objects.all().delete()
+        member = self.member('Andi Contoh')
+        plan, _ = self.run_import(commit=False)
+        item, = plan.unresolved
+        _, counts = self.run_import(decisions={item.key: 'hubungkan:IMP-0007'})
+        self.assertEqual((counts['accounts'], counts['members'], Savings.objects.count()), (0, 2, 3))
+        self.assertFalse(Nasabah.objects.filter(member=None).exists())
+        self.assertEqual(member.nasabah.rekening.get().balance, 1300)
+
+    def test_loans_must_be_imported_first(self):
+        build(self.path)
+        plan = tabungan_impor.build_plan(tabungan_impor.read_blocks(self.path), {})
+        self.assertIn('bulanan dan mingguan belum masuk', plan.unresolved[0].issue)
+
+    def test_every_customer_can_be_served_in_kasir(self):
+        self.run_import(today=timezone.localdate())
+        self.client.force_login(get_user_model().objects.create_superuser('admin', password='x'))
+        for savings in Savings.objects.select_related('nasabah__member'):
+            member, before = savings.nasabah.member, savings.balance
+            page = reverse('kasir:anggota', args=[member.pk])
+            self.assertContains(self.client.get(reverse('kasir:cari'), {'q': member.name}), page)
+            shown = self.client.get(page)
+            self.assertContains(shown, savings.account_number)
+            self.assertEqual(shown.context['voluntary_total'], before)
+            for name, amount, after in (('setor', 500, before + 500), ('tarik', 300, before + 200)):
+                url, data = reverse(f'kasir:{name}', args=[member.pk]), {'savings': savings.pk, 'amount': amount}
+                token = self.client.post(url, data).context['token']
+                self.client.post(url, {**data, 'langkah': 'simpan', 'token': str(token)})
+                savings.refresh_from_db()
+                self.assertEqual(savings.balance, after, (member.name, name))
 
     def test_active_interest_rule_blocks(self):
         product = SavingsProduct.objects.get(code='sukarela')

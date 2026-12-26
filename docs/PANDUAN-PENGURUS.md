@@ -163,6 +163,21 @@ Baris nomor 0 (tutup tahun) masuk ke **Tanggungan**, bukan pinjaman.
 Simpanan tidak dibuat. Status pinjaman dihitung aturan aplikasi seperti biasa (total dibayar dibanding angsuran jatuh
 tempo): pinjaman yang masih bersisa lewat jatuh tempo akan berstatus telat walau riwayat bayarnya tanpa tanggal.
 
+#### Urutan impor: bulanan, mingguan, tabungan
+
+1. `impor-piutang` (bulanan) sampai `--commit` selesai.
+2. `impor-mingguan`, lalu commit.
+3. `impor-tabungan`, lalu commit.
+
+Jalankan dry-run mingguan **sesudah** bulanan di-commit, dan dry-run tabungan sesudah mingguan di-commit. Hanya dengan
+urutan itu aplikasi bisa menawarkan anggota yang sudah ada, supaya satu orang tidak menjadi dua anggota. Di luar urutan,
+tinjauan memuat `urutan-impor` dan commit ditolak sampai diisi `lanjut`.
+
+`hubungkan-anggota` (mingguan dan tabungan) muncul bila nama di Excel sama atau mirip dengan anggota yang sudah ada;
+alamat dan nomor pinjaman calonnya ditampilkan. Tidak ada saran, jadi harus diputuskan: `hubungkan:IMP-0012` bila orang yang
+sama, `anggota-baru` bila orang lain. Yang tidak mirip siapa pun dibuatkan anggota baru. Tiap nasabah tabungan terhubung ke
+satu anggota sehingga bisa dicari, setor, dan tarik di kasir. Akun simpanan pokok/wajib tidak dibuat otomatis.
+
 #### Piutang mingguan dan tabungan
 
 Langkahnya sama (dry-run, isi `tinjauan.csv`, ulangi, lalu `--commit --keputusan tinjauan.csv`):

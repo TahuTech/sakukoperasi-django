@@ -17,6 +17,7 @@ from core.models import Loan, LoanPayment, Member, Tanggungan
 from core.piutang import importer, mingguan
 from core.piutang.reader import SheetError
 
+ORDER = {'urutan': 'lanjut'}  # tes ini tidak mengimpor bulanan lebih dulu
 HEADER = ['no', 'tanggal', 'alamat ', 'nama', 'pinjam', 'bunga', *(f'P{i}' for i in range(1, 11)), 'Sisa Pembayaran']
 
 
@@ -80,7 +81,7 @@ class WeeklyImportTests(TestCase):
         build(self.path, data or rows())
         # Target = sisa di Excel dari data uji itu sendiri; pemeriksaannya diuji terpisah di bawah.
         total = sum(max(r['loan'] - sum(p[1] for p in r['pay']), 0) for r in data or rows() if isinstance(r['loan'], int))
-        return mingguan.run(self.path, commit, decisions, accept, backup, total)
+        return mingguan.run(self.path, commit, {**ORDER, **(decisions or {})}, accept, backup, total)
 
     def items(self, plan, code):
         return [item for item in plan.items if item.code == code]
@@ -174,11 +175,11 @@ class WeeklyImportTests(TestCase):
         with self.assertRaisesMessage(importer.ImportFailed, '--total-harapan'):
             mingguan.run(self.path, True, None, True)
         with self.assertRaises(importer.ImportBlocked) as ctx:
-            mingguan.run(self.path, True, None, True, None, Decimal(500000))
+            mingguan.run(self.path, True, ORDER, True, None, Decimal(500000))
         self.assertEqual([item.code for item in ctx.exception.items], ['total-beda'])
         self.assertEqual(Loan.objects.count(), 0)
         # Baris yang dilewati (tanpa tanggal) tetap ikut dihitung, sama seperti di Excel.
-        mingguan.run(self.path, True, None, True, None, Decimal(800000))
+        mingguan.run(self.path, True, ORDER, True, None, Decimal(800000))
         self.assertEqual(Loan.objects.count(), 1)
 
     def test_dry_run_and_open_items_save_nothing(self):
@@ -228,14 +229,64 @@ class WeeklyImportTests(TestCase):
         self.assertEqual(Member.objects.get(id_week='130').name, 'Orang Lain')
         self.assertFalse(Loan.objects.filter(legacy_contract_no='M130-20250104').exists())
 
-    def test_existing_member_with_the_same_name_can_be_joined(self):
-        known = Member.objects.create(id_member='A-1', name='Andi Contoh', address='x', id_week='001')
-        plan, _ = self.run_import(commit=False)
-        item = self.items(plan, 'anggota-sama-nama')[0]
-        self.assertEqual(item.suggestion, 'baru')
-        self.run_import(decisions={item.key: 'A-1'})
+    def monthly_member(self, name='Andi Contoh', week='001', contract='901', code='IMP-0001'):
+        """Anggota hasil impor bulanan, dengan id_week otomatis."""
+        member = Member.objects.create(id_member=code, name=name, address='Dusun Mawar', id_week=week)
+        loan = Loan.objects.create(
+            member=member, loan_number=member.id_month, legacy_contract_no=contract, loan_date=date(2025, 1, 1),
+            loan_amount=1000, installment_amount=1000, installment_duration=1)
+        LoanPayment.objects.create(loan=loan, amount=1000)
+        return member
+
+    def test_member_from_the_monthly_import_is_offered_never_guessed(self):
+        # Nama mirip, dan nomornya kebetulan sama: tetap harus diputuskan, juga dengan --terima-saran.
+        known = self.monthly_member('Andy Contoh', week='130')
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            self.run_import()
+        item, = ctx.exception.items
+        self.assertEqual((item.code, item.suggestion), ('hubungkan-anggota', ''))
+        self.assertEqual(item.choices, 'hubungkan:IMP-0001 / anggota-baru')
+        self.assertIn('IMP-0001 "Andy Contoh" (Dusun Mawar; pinjaman bulanan 901)', item.issue)
+        self.run_import(decisions={item.key: 'hubungkan: IMP-0001'})
         known.refresh_from_db()
-        self.assertEqual((known.id_week, known.loans.count()), ('130', 2))
+        self.assertEqual((known.id_week, known.loans.count()), ('130', 3))
+        self.assertFalse(Member.objects.filter(name='Andi Contoh').exists())
+
+    def test_linked_member_takes_the_number_from_excel(self):
+        known = self.monthly_member(week='007')  # nomor otomatisnya milik orang lain di buku mingguan
+        self.run_import(decisions={'anggota:130': 'hubungkan:IMP-0001'})
+        known.refresh_from_db()
+        self.assertEqual((known.id_week, known.loans.count()), ('130', 3))
+        self.assertEqual(Member.objects.get(id_week='007').name, 'Budi Fiktif')
+
+    def test_new_member_when_refused_and_invalid_choice_is_refused(self):
+        known = self.monthly_member()
+        with self.assertRaises(importer.ImportBlocked):
+            self.run_import(decisions={'anggota:130': 'hubungkan:IMP-0099'})
+        self.run_import(decisions={'anggota:130': 'anggota-baru'})
+        self.assertEqual(known.loans.count(), 1)
+        self.assertEqual(Member.objects.filter(name='Andi Contoh').count(), 2)
+
+    def test_automatic_number_of_an_unrelated_import_is_replaced_without_asking(self):
+        other = self.monthly_member('Orang Lain', week='130')
+        plan, _ = self.run_import()
+        self.assertEqual([i.needs_decision for i in self.items(plan, 'id-week-diganti')], [False])
+        other.refresh_from_db()
+        self.assertNotIn(int(other.id_week), {130, 7, 8, 135})
+
+    def test_similar_member_with_weekly_loans_is_reported(self):
+        self.run_import([row(50, datetime(2025, 1, 1), 'Andi Contoh', 500000)])
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            self.run_import()
+        item, = ctx.exception.items
+        self.assertEqual(item.choices, 'anggota-baru / lewati')
+        self.assertIn('mingguan 050', item.issue)
+
+    def test_monthly_first(self):
+        build(self.path, rows())
+        self.assertIn('urutan', {i.key for i in mingguan.make_plan(self.path).unresolved})
+        self.monthly_member('Orang Lain')
+        self.assertNotIn('urutan', {i.key for i in mingguan.make_plan(self.path).unresolved})
 
     def test_command_writes_reports(self):
         build(self.path, rows())

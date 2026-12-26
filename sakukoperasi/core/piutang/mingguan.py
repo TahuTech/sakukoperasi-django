@@ -17,7 +17,7 @@ from django.utils import timezone
 
 from core.models import Loan, LoanPayment, Member
 
-from . import importer
+from . import anggota, importer
 from .dates import parse_date_text
 from .plan import ZERO, Items, LoanPlan, MemberPlan, PaymentPlan, Plan, _money, _resolve_overlap, apply_payments, check_total
 from .reader import PaymentCell, SheetError, _decimal, _text, normalize_text, parse_comment
@@ -56,16 +56,6 @@ class Row:
         if self.principal is None:
             return None
         return self.principal - sum((cell.amount for cell in self.payments), ZERO)
-
-
-@dataclass
-class Holder:
-    """Anggota yang sudah ada di aplikasi."""
-    pk: int
-    id_member: str
-    id_week: int
-    name: str
-    has_weekly: bool
 
 
 def read_sheet(path):
@@ -121,11 +111,6 @@ def _read_row(ws, excel_row, cells):
     )
 
 
-def existing_members():
-    weekly = set(Loan.objects.filter(loan_type=Loan.LoanType.WEEKLY).values_list('member_id', flat=True))
-    return [Holder(m.pk, m.id_member, int(m.id_week), m.name, m.pk in weekly) for m in Member.objects.all()]
-
-
 # --- rencana ---------------------------------------------------------------------------------------------
 
 def _reject(items, message):
@@ -149,6 +134,7 @@ def _date_choice(items, choice, today, earliest=None):
 def build_plan(rows, blank, existing_keys, members, decisions, today, accept_suggestions=False,
                expected=None):
     items = Items(decisions or {}, accept_suggestions)
+    anggota.check_order(items, 'monthly')
     loans, numbers = [], {}
     for row in rows:
         loan = LoanPlan(row=row, key='', tenor=INSTALLMENTS, principal=row.principal or ZERO)
@@ -333,26 +319,30 @@ def _find_member(number, group, known, members, used, items):
     if known:
         return next(m for m in members if m.pk == min(known)), None, ''
     row = group[-1].row
-    names = {loan.row.name_norm for loan in group}
+    names = {loan.row.name for loan in group}
     rows = [loan.row for loan in group]
     holder = next((m for m in members if m.id_week == number), None)
-    if holder and normalize_text(holder.name) in names and holder.pk not in used:
-        return holder, None, ''
+    same_name = holder and normalize_text(holder.name) in {loan.row.name_norm for loan in group}
+    if same_name and holder.has_weekly and holder.pk not in used:
+        return holder, None, ''  # nomor dan nama cocok dengan peminjam mingguan yang sudah ada
 
-    target = None
-    # Yang sudah punya pinjaman mingguan tidak ditawarkan: nomor pinjamannya mengikuti id_week lama.
-    same = [m for m in members if normalize_text(m.name) in names and not m.has_weekly and m.pk not in used]
-    if same:
-        choice = items.add(
-            'anggota-sama-nama', f'anggota:{number}', rows, row.name,
-            f'Di aplikasi sudah ada anggota bernama sama: {", ".join(m.id_member for m in same)}. baru = orang berbeda; '
-            f'ID anggota = orang yang sama (id_week-nya menjadi {number:03d}).',
-            'baru', True, '|'.join(['baru', *(re.escape(m.id_member) for m in same)]))
-        target = next((m for m in same if m.id_member == choice), None)
-    if holder is None:
+    # Yang sudah punya pinjaman mingguan tidak bisa dihubungkan: nomor pinjamannya mengikuti id_week lama.
+    similar = [m for m in anggota.similar_people(names, members) if m.pk not in used]
+    target, skipped = anggota.ask(
+        items, f'anggota:{number}', rows, row.name, row.address, [m for m in similar if not m.has_weekly],
+        [m for m in similar if m.has_weekly], 'sudah punya pinjaman mingguan dengan nomor lain')
+    if skipped:
+        return None, None, 'Mirip dengan anggota yang sudah punya pinjaman mingguan'
+    # Pemilik nomor ini tidak menghalangi bila dia sendiri yang dipilih atau sudah pindah ke nomor lain.
+    if holder is None or holder is target or holder.pk in used:
         return target, None, ''
 
-    free = not holder.has_weekly and holder.pk not in used
+    free = not holder.has_weekly
+    if free and holder.id_member.startswith(importer.MEMBER_PREFIX):
+        # Nomor otomatis dari impor lain dan belum pernah dipakai meminjam: aman diganti.
+        items.add('id-week-diganti', f'idweek:{number}', rows, row.name,
+                  f'id_week {number:03d} semula nomor otomatis "{holder.name}" ({holder.id_member}), yang diberi nomor baru.')
+        return target, holder, ''
     choice = items.add(
         'id-week-terpakai', f'idweek:{number}', rows, row.name,
         f'id_week {number:03d} di aplikasi milik "{holder.name}" ({holder.id_member}). tukar = {holder.id_member} diberi '
@@ -431,7 +421,7 @@ def _write_loan(member, loan_plan, created):
 
 def make_plan(path, decisions=None, accept_suggestions=False, today=None, expected=None):
     rows, blank = read_sheet(path)
-    return build_plan(rows, blank, importer.existing_keys(), existing_members(), decisions,
+    return build_plan(rows, blank, importer.existing_keys(), anggota.load_people(), decisions,
                       today or timezone.localdate(), accept_suggestions, expected)
 
 
