@@ -24,7 +24,7 @@ class Migration(migrations.Migration):
                 ('date', models.DateField(default=django.utils.timezone.localdate, verbose_name='Tanggal')),
                 ('initial_amount', models.DecimalField(decimal_places=2, max_digits=15, validators=[django.core.validators.MinValueValidator(Decimal('0.01'), 'Jumlah awal harus lebih dari 0.')], verbose_name='Jumlah Awal')),
                 ('notes', models.TextField(blank=True, verbose_name='Keterangan')),
-                ('import_key', models.CharField(blank=True, editable=False, max_length=20)),
+                ('import_key', models.CharField(blank=True, editable=False, max_length=40)),
                 ('created_at', models.DateTimeField(auto_now_add=True)),
                 ('member', models.ForeignKey(blank=True, help_text='Kosongkan bila bukan anggota, lalu isi nama.', null=True, on_delete=django.db.models.deletion.PROTECT, related_name='tanggungan', to='member.member', verbose_name='Anggota')),
                 ('recorded_by', models.ForeignKey(blank=True, editable=False, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='+', to=settings.AUTH_USER_MODEL, verbose_name='Dicatat oleh')),

@@ -145,6 +145,10 @@ SakuKoperasi.exe impor-piutang "piutang bulanan.xlsx" --dry-run --keluaran lapor
    satu `pilihan`. Kolom `saran` adalah tindakan bila Anda tidak memutuskan.
    `sisa-manual` (sisa di Excel berbeda dari total - angsuran): `hitung` memakai hasil hitungan, `excel` memakai sisa yang
    diketik dan mencatat selisihnya sebagai penyesuaian. Yang tanpa saran harus Anda isi sendiri.
+   `tumpang-tindih` (kontrak lama masih bersisa padahal ada yang baru; tanpa saran): `tetap-ditagih` memindah sisanya ke
+   Tanggungan, `beda-orang` membuat anggota terpisah dan pinjamannya tetap berjalan, `tutup-lama` menganggapnya lunas,
+   `lewati-lama` tidak mengimpornya. `alamat-beda` / `nama-mirip`: `gabung`, `pisah`, atau sebagian saja, mis.
+   `gabung:101+150` (hanya kontrak itu yang menjadi satu orang; beberapa kelompok dipisah koma: `gabung:101+150,102+160`).
 3. Jalankan ulang dry-run dengan `--keputusan tinjauan.csv` sampai laporan menyatakan "Siap di-commit".
 4. `impor-piutang "piutang bulanan.xlsx" --commit --keputusan tinjauan.csv`: backup otomatis dibuat
    dulu (SQLite; di PostgreSQL buat dengan `pg_dump` lalu tambah `--sudah-backup`), lalu semua masuk dalam **satu

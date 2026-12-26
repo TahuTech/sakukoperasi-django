@@ -156,6 +156,12 @@ def _write_loan(member, loan_plan, created):
     except ValidationError as exc:
         raise ValidationError(f'Kontrak {loan_plan.key} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
+    if loan_plan.moved_amount:
+        Tanggungan(
+            member=member, date=loan_plan.moved_on, initial_amount=loan_plan.moved_amount,
+            notes=f'Sisa pinjaman lama, nomor kontrak {loan_plan.key}', import_key=f'kontrak-{loan_plan.key}',
+        ).save()
+        created['tanggungan'] += 1
     for payment in loan_plan.payments:
         LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
         created['payments'] += 1

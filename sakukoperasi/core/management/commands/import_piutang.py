@@ -75,7 +75,7 @@ class Command(BaseCommand):
         style = self.style.SUCCESS if commit else self.style.WARNING
         self.stdout.write(style('COMMIT selesai.' if commit else 'DRY-RUN selesai, tidak ada data yang disimpan.'))
         self.stdout.write(f'Laporan: {folder}')
-        for line in report.excel_check(plan):
+        for line in report.excel_check(plan) + report.overlap_totals(plan):
             self.stdout.write(line)
         if plan.blockers:
             self.stdout.write(self.style.ERROR(f'COMMIT AKAN DITOLAK: berkas tidak terbaca dengan benar ({len(plan.blockers)} masalah).'))

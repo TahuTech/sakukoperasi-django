@@ -23,6 +23,9 @@ SIMILAR_NAME = 0.86
 SAME_ADDRESS = 0.85
 RENEWAL_DAYS = 60  # pinjaman baru sedekat ini dengan pelunasan lama: kemungkinan besar orang yang sama
 ZERO = Decimal('0')
+# Keputusan gabung sebagian: "gabung:1114+1401", beberapa kelompok dipisah koma.
+PARTIAL = r'gabung:[0-9A-Z-]+(?:\+[0-9A-Z-]+)+(?:,[0-9A-Z-]+(?:\+[0-9A-Z-]+)+)*'
+MERGE_CHOICES = 'gabung|pisah|' + PARTIAL
 OPENING_NOTE = 'Saldo awal hasil impor (riwayat tanpa tanggal)'
 
 
@@ -41,6 +44,11 @@ class Item:
     error: str = ''
 
     @property
+    def choices(self):
+        """Pilihan untuk dibaca orang (bukan pola regex)."""
+        return self.allowed.replace(PARTIAL, 'gabung:nomor+nomor').replace('|', ' / ')
+
+    @property
     def effective(self):
         return self.decision or self.suggestion
 
@@ -53,13 +61,17 @@ class Items:
     def __init__(self, decisions, accept_suggestions):
         self.decisions, self.accept, self.all = decisions, accept_suggestions, []
 
-    def add(self, code, key, rows, name, issue, suggestion='', needs_decision=False, allowed=''):
+    def add(self, code, key, rows, name, issue, suggestion='', needs_decision=False, allowed='', partial_keys=()):
         item = Item(code, key, [r.excel_row for r in rows], ', '.join(r.raw_no for r in rows), name, issue,
                     suggestion, needs_decision, allowed)
         if needs_decision:
             value = self.decisions.get(key, '').strip()
+            if value.lower().startswith('gabung:'):
+                value = 'gabung:' + re.sub(r'\s+', '', value[len('gabung:'):]).upper()
             if value and not re.fullmatch(allowed, value):
-                item.error = f'Keputusan "{value}" tidak valid; pilihan: {allowed.replace("|", " / ")}.'
+                item.error = f'Keputusan "{value}" tidak valid; pilihan: {item.choices}.'
+            elif value.startswith('gabung:') and (problem := _partial_problem(value, partial_keys)):
+                item.error = f'Keputusan "{value}" tidak valid; {problem}'
             elif value:
                 item.decision = value
             elif self.accept:
@@ -69,6 +81,18 @@ class Items:
 
     def unresolved(self):
         return [item for item in self.all if item.unresolved]
+
+
+def _partial_groups(value):
+    return [part.split('+') for part in value[len('gabung:'):].split(',')]
+
+
+def _partial_problem(value, keys):
+    named = [key for part in _partial_groups(value) for key in part]
+    unknown = sorted(set(named) - set(keys))
+    if unknown:
+        return f'nomor {", ".join(unknown)} tidak ada di item ini.'
+    return 'ada nomor yang disebut dua kali.' if len(set(named)) < len(named) else ''
 
 
 @dataclass
@@ -96,6 +120,10 @@ class LoanPlan:
     excess: Decimal = ZERO
     dust: Decimal = ZERO
     closed_amount: Decimal = ZERO
+    moved_amount: Decimal = ZERO  # sisa yang dipindah ke Tanggungan (keputusan tetap-ditagih)
+    moved_on: date | None = None
+    pending: bool = False  # tumpang tindih yang belum diputuskan; tidak ikut ditulis
+    split: bool = False  # keputusan beda-orang: dibuatkan anggota sendiri
     adjusted: Decimal = ZERO  # selisih yang ditutup karena keputusan memakai sisa di Excel
     settled_on: date | None = None  # tanggal pelunasan, hanya bila tanggal bayar terakhir diketahui
     skip_reason: str = ''
@@ -483,6 +511,7 @@ def _group(loans, items):
             groups.union(*pair)
 
     refused = _suggest_renewals(loans, groups, items)
+    partials = []  # kelompok kontrak dari keputusan "gabung:..."
 
     # Nama sama tetapi alamat berbeda: bisa orang berbeda (mis. nama desa) atau orang yang pindah.
     for name, same in by_name.items():
@@ -493,10 +522,12 @@ def _group(loans, items):
         choice = items.add(
             'alamat-beda', f'alamat:{name}', [loan.row for loan in same], same[0].row.name,
             f'{len(same)} kontrak bernama sama dengan {len(roots)} kelompok alamat berbeda, mis. '
-            + ' / '.join(f'"{a}"' for a in addresses[:3]) + '.',
-            'pisah', True, r'gabung|pisah',
+            + ' / '.join(f'"{a}"' for a in addresses[:3]) + f'. Kelompok saat ini: {_describe(same, groups)}.',
+            'pisah', True, MERGE_CHOICES, [loan.key for loan in same],
         )
-        if choice == 'gabung':
+        if choice.startswith('gabung:'):
+            partials += _partial_groups(choice)
+        elif choice == 'gabung':
             for loan in same[1:]:
                 groups.union(same[0].row.excel_row, loan.row.excel_row)
 
@@ -513,32 +544,55 @@ def _group(loans, items):
             both = by_name[a] + by_name[b]
             choice = items.add(
                 'nama-mirip', f'mirip:{a}|{b}', [loan.row for loan in both], by_name[a][0].row.name,
-                f'Nama mirip dan tidak ada rujukan: "{by_name[a][0].row.name}" dan "{by_name[b][0].row.name}".',
-                'pisah', True, r'gabung|pisah',
+                f'Nama mirip dan tidak ada rujukan: "{by_name[a][0].row.name}" dan "{by_name[b][0].row.name}". '
+                f'Kelompok saat ini: {_describe(both, groups)}.',
+                'pisah', True, MERGE_CHOICES, [loan.key for loan in both],
             )
-            if choice == 'gabung':
+            if choice.startswith('gabung:'):
+                partials += _partial_groups(choice)
+            elif choice == 'gabung':
                 for loan in both[1:]:
                     groups.union(both[0].row.excel_row, loan.row.excel_row)
 
+    # Gabung sebagian: kontrak yang disebut dikeluarkan dari kelompok otomatisnya dan menjadi satu orang
+    # sendiri; sisanya tetap di kelompok semula. Dua keputusan yang menyebut nomor yang sama disatukan.
+    chosen = _Groups(key for part in partials for key in part)
+    for part in partials:
+        for key in part[1:]:
+            chosen.union(part[0], key)
+
+    clusters = {}
+    for loan in loans:
+        cluster = ('sebagian', chosen.find(loan.key)) if loan.key in chosen.parent else groups.find(loan.row.excel_row)
+        clusters.setdefault(cluster, []).append(loan)
+    ordered = [sorted(c, key=lambda loan: (loan.loan_date, loan.row.excel_row)) for c in clusters.values()]
+    return sorted(ordered, key=lambda c: c[0].row.excel_row)
+
+
+def _describe(loans, groups):
     clusters = {}
     for loan in loans:
         clusters.setdefault(groups.find(loan.row.excel_row), []).append(loan)
-    ordered = [sorted(c, key=lambda loan: (loan.loan_date, loan.row.excel_row)) for c in clusters.values()]
-    return sorted(ordered, key=lambda c: c[0].row.excel_row)
+    return ' / '.join(f'{"+".join(loan.key for loan in c)} ({c[-1].row.address or "-"})' for c in clusters.values())
 
 
 def _assemble(groups, items, existing_keys):
     members = []
     for group in groups:
         _resolve_overlap(group, items)
+        for loan in group:
+            if loan.split:
+                members.append(MemberPlan(loan.row.name, loan.row.address, [loan], [loan.row.excel_row]))
+        group = [loan for loan in group if not loan.split]
         creatable = [loan for loan in group if loan.creatable]
         if not creatable:
             continue
         latest = max(group, key=lambda loan: (loan.loan_date, loan.row.excel_row)).row
-        known = {existing_keys[loan.key] for loan in group if loan.existing}
+        known = [existing_keys[loan.key] for loan in group if loan.existing]
         members.append(MemberPlan(
             latest.name, latest.address, creatable, [loan.row.excel_row for loan in group],
-            member_id=min(known) if known else None,
+            # Terbaru, karena kontrak lama bisa milik anggota terpisah (keputusan beda-orang).
+            member_id=known[-1] if known else None,
         ))
     return members
 
@@ -553,21 +607,32 @@ def _resolve_overlap(group, items):
     if not older_open:
         return
     newest = live[-1]
-    detail = ', '.join(f'{loan.key} (sisa {_money(loan.remaining)})' for loan in older_open)
-    choice = items.add(
-        'tumpang-tindih', 'tumpang:' + '+'.join(sorted(loan.key for loan in older_open)),
-        [loan.row for loan in older_open] + [newest.row], group[0].row.name,
-        f'Kontrak lama masih bersisa padahal sudah ada kontrak lebih baru ({newest.key}) untuk orang yang sama: '
-        f'{detail}. Aplikasi hanya mengizinkan satu pinjaman bulanan berjalan per anggota.',
-        'tutup-lama', True, r'tutup-lama|lewati-lama',
-    )
     for loan in older_open:
+        choice = items.add(
+            'tumpang-tindih', f'tumpang:{loan.key}', [loan.row, newest.row], loan.row.name,
+            f'Kontrak lama {loan.key} masih bersisa {_money(loan.remaining)} padahal sudah ada kontrak lebih baru '
+            f'({newest.key}) untuk orang yang sama. Aplikasi hanya mengizinkan satu pinjaman bulanan berjalan per anggota.',
+            '', True, r'tetap-ditagih|beda-orang|tutup-lama|lewati-lama',
+        )
+        later = next(other for other in live if (other.loan_date, other.row.excel_row) > (loan.loan_date, loan.row.excel_row))
         if choice == 'lewati-lama':
             loan.skip_reason = f'Kontrak lama dilewati (tumpang tindih dengan {newest.key})'
-            continue
-        later = next(other for other in live if (other.loan_date, other.row.excel_row) > (loan.loan_date, loan.row.excel_row))
-        loan.closed_amount = loan.remaining
-        loan.payments.append(PaymentPlan(
-            later.loan_date, loan.remaining,
-            f'Ditutup saat impor: sisa dianggap lunas lewat kontrak {later.key} (bukan uang masuk)', closing=True,
-        ))
+        elif choice == 'beda-orang':
+            loan.split = True
+        elif choice == 'tetap-ditagih':
+            # Yang ditagih adalah sisa menurut Excel, tanpa pembulatan angsuran ke atas.
+            loan.moved_amount = loan.remaining if loan.adjusted else loan.total_excel - loan.excel_paid
+            loan.moved_on = later.loan_date
+            loan.notes = '; '.join(filter(None, (loan.notes, 'Sisa dipindah ke Tanggungan')))
+            _close(loan, later.loan_date, 'Ditutup saat impor: sisa dipindah ke Tanggungan (bukan uang masuk)')
+        elif choice == 'tutup-lama':
+            loan.closed_amount = loan.remaining
+            _close(loan, later.loan_date,
+                   f'Ditutup saat impor: sisa dianggap lunas lewat kontrak {later.key} (bukan uang masuk)')
+        else:
+            loan.pending = True
+            loan.skip_reason = 'Menunggu keputusan tumpang tindih'
+
+
+def _close(loan, when, note):
+    loan.payments.append(PaymentPlan(when, loan.remaining, note, closing=True))

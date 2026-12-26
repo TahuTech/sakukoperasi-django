@@ -787,7 +787,7 @@ class Tanggungan(models.Model):
     )
     notes = models.TextField(blank=True, verbose_name='Keterangan')
     # Asal baris impor, agar impor ulang tidak menggandakan; kosong untuk yang diinput manual.
-    import_key = models.CharField(max_length=20, blank=True, editable=False)
+    import_key = models.CharField(max_length=40, blank=True, editable=False)
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
