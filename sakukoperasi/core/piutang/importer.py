@@ -19,17 +19,17 @@ MEMBER_PREFIX = 'IMP-'
 
 
 class ImportBlocked(Exception):
-    def __init__(self, items):
-        self.items = items
-        super().__init__(f'{len(items)} item tinjauan belum diputuskan atau tidak valid.')
+    def __init__(self, plan):
+        self.plan, self.items = plan, plan.unresolved
+        super().__init__(f'{len(self.items)} item tinjauan belum diputuskan atau tidak valid.')
 
 
 class ImportRejected(Exception):
     """Berkas terbaca salah (mis. kolom tertukar); keputusan tinjauan tidak bisa melewatinya."""
 
-    def __init__(self, blockers):
-        self.blockers = blockers
-        super().__init__(f'berkas tidak terbaca dengan benar ({len(blockers)} masalah).')
+    def __init__(self, plan):
+        self.plan, self.blockers = plan, plan.blockers
+        super().__init__(f'berkas tidak terbaca dengan benar ({len(self.blockers)} masalah).')
 
 
 class _Rollback(Exception):
@@ -134,6 +134,16 @@ def _write_tanggungan(plan, created):
         ).save()
 
 
+def _write_moved(member, loan_plan, created):
+    """Sisa pinjaman lama yang diputuskan "tetap-ditagih"."""
+    if loan_plan.moved_amount:
+        Tanggungan(
+            member=member, date=loan_plan.moved_on, initial_amount=loan_plan.moved_amount,
+            notes=f'Sisa pinjaman lama, nomor kontrak {loan_plan.key}', import_key=f'kontrak-{loan_plan.key}',
+        ).save()
+        created['tanggungan'] += 1
+
+
 def _write_loan(member, loan_plan, created):
     row = loan_plan.row
     jaminan = None
@@ -156,40 +166,36 @@ def _write_loan(member, loan_plan, created):
     except ValidationError as exc:
         raise ValidationError(f'Kontrak {loan_plan.key} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
-    if loan_plan.moved_amount:
-        Tanggungan(
-            member=member, date=loan_plan.moved_on, initial_amount=loan_plan.moved_amount,
-            notes=f'Sisa pinjaman lama, nomor kontrak {loan_plan.key}', import_key=f'kontrak-{loan_plan.key}',
-        ).save()
-        created['tanggungan'] += 1
+    _write_moved(member, loan_plan, created)
     for payment in loan_plan.payments:
         LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
         created['payments'] += 1
     loan.refresh_from_db()
 
 
-def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
+def execute(plan, commit, backup, write, finish=None):
     """
+    Jalankan `write(plan)` lalu `finish(plan)` dalam satu transaksi; mengembalikan (plan, jumlah yang ditulis).
+
     Dry-run: menjalankan penulisan sungguhan di dalam transaksi lalu membatalkannya, sehingga laporan memuat
     hasil nyata (termasuk penolakan dari aturan model). Commit: backup dulu, lalu satu transaksi.
     """
-    plan = make_plan(path, decisions, accept_suggestions)
     if commit and plan.blockers:
-        raise ImportRejected(plan.blockers)
+        raise ImportRejected(plan)
     if commit and plan.unresolved:
-        raise ImportBlocked(plan.unresolved)
+        raise ImportBlocked(plan)
     if commit and backup:
         backup()
     outcome = {'counts': None, 'error': ''}
     try:
         with transaction.atomic():
             try:
-                outcome['counts'] = write_plan(plan)
+                outcome['counts'] = write(plan)
             except ValidationError as exc:
                 outcome['error'] = '; '.join(exc.messages)
                 raise _Rollback from exc
-            call_command('refresh_loan_status', stdout=StringIO())
-            _record_outcome(plan)
+            if finish:
+                finish(plan)
             if not commit:
                 raise _Rollback
     except _Rollback:
@@ -197,6 +203,20 @@ def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
     if outcome['error']:
         raise ImportFailed(f'Impor dibatalkan, tidak ada data yang masuk: {outcome["error"]}')
     return plan, outcome['counts']
+
+
+def require_total(commit, expected):
+    if commit and expected is None:
+        raise ImportFailed('Commit wajib menyertakan --total-harapan (total menurut Excel).')
+
+
+def finish_loans(plan):
+    call_command('refresh_loan_status', stdout=StringIO())
+    _record_outcome(plan)
+
+
+def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
+    return execute(make_plan(path, decisions, accept_suggestions), commit, backup, write_plan, finish_loans)
 
 
 def output_dir(base):

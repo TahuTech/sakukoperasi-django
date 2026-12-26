@@ -6,7 +6,7 @@ from core.models import LoanRule, LoanRateTable
 LOAN_RULES = [
     {
         'loan_type': LoanRule.LoanType.WEEKLY,
-        'max_loan_amount': 1_000_000,
+        'max_loan_amount': 2_000_000,
         'max_installments': 10,
         'interest_rate': 10.00,
     },
@@ -18,7 +18,12 @@ LOAN_RULES = [
     },
 ]
 
+# Mingguan: biaya admin 10% dipotong di muka, 10 angsuran = pinjaman/10.
+WEEKLY_AMOUNTS = (200_000, 500_000, 800_000, 1_000_000, 1_200_000, 1_500_000, 2_000_000)
+
 # (loan_amount, installment_count, installment_amount, admin_fee)
+WEEKLY_RATE_TABLES = [(amount, 10, amount // 10, amount // 10) for amount in WEEKLY_AMOUNTS]
+
 MONTHLY_RATE_TABLES = [
     (1_000_000, 6,  187_000, 50_000),
     (1_000_000, 10, 120_000, 50_000),
@@ -91,7 +96,7 @@ MONTHLY_RATE_TABLES = [
 
 
 class Command(BaseCommand):
-    help = 'Seed default loan rules and monthly rate tables.'
+    help = 'Seed default loan rules and rate tables.'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -126,11 +131,13 @@ class Command(BaseCommand):
                 )
             )
 
-        monthly_rule = LoanRule.objects.get(loan_type=LoanRule.LoanType.MONTHLY)
+        rates = [(LoanRule.LoanType.WEEKLY, *row) for row in WEEKLY_RATE_TABLES]
+        rates += [(LoanRule.LoanType.MONTHLY, *row) for row in MONTHLY_RATE_TABLES]
+        rules = {rule.loan_type: rule for rule in LoanRule.objects.all()}
 
-        for loan_amount, installment_count, installment_amount, admin_fee in MONTHLY_RATE_TABLES:
+        for loan_type, loan_amount, installment_count, installment_amount, admin_fee in rates:
             entry, created = LoanRateTable.objects.update_or_create(
-                loan_rule=monthly_rule,
+                loan_rule=rules[loan_type],
                 loan_amount=loan_amount,
                 installment_count=installment_count,
                 defaults={
