@@ -360,6 +360,18 @@ class ImportTests(_Base):
         self.run_import()
         self.assertEqual((Savings.objects.count(), SavingsTransaction.objects.count(), MemberSavingsAccount.objects.count()), (0, 0, 0))
 
+    def test_monthly_import_after_weekly_needs_confirmation(self):
+        member = Member.objects.create(id_member='IMP-0001', name='Orang Lain', address='x')
+        Loan.objects.create(
+            member=member, loan_type='weekly', loan_number=member.id_week, legacy_contract_no='M001-20250101',
+            loan_date=date(2025, 1, 1), loan_amount=1000, installment_amount=100, installment_duration=10)
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            self.run_import()
+        self.assertEqual([item.code for item in ctx.exception.items], ['urutan-impor'])
+        self.run_import(decisions={'urutan': 'lanjut'})
+        plan, _ = self.run_import()  # tidak ada anggota baru lagi, jadi tidak ditanya
+        self.assertEqual(plan.unresolved, [])
+
     def test_second_run_is_idempotent(self):
         self.run_import()
         counts = (Member.objects.count(), Loan.objects.count(), LoanPayment.objects.count(), Jaminan.objects.count())

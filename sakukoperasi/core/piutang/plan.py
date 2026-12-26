@@ -47,7 +47,7 @@ class Item:
     @property
     def choices(self):
         """Pilihan untuk dibaca orang (bukan pola regex)."""
-        return self.allowed.replace(PARTIAL, 'gabung:nomor+nomor').replace('|', ' / ')
+        return self.allowed.replace(PARTIAL, 'gabung:nomor+nomor').replace('\\-', '-').replace('|', ' / ')
 
     @property
     def effective(self):
@@ -69,6 +69,8 @@ class Items:
             value = self.decisions.get(key, '').strip()
             if value.lower().startswith('gabung:'):
                 value = 'gabung:' + re.sub(r'\s+', '', value[len('gabung:'):]).upper()
+            if value.lower().startswith('hubungkan:'):
+                value = 'hubungkan:' + value[len('hubungkan:'):].strip()
             if value and not re.fullmatch(allowed, value):
                 item.error = f'Keputusan "{value}" tidak valid; pilihan: {item.choices}.'
             elif value.startswith('gabung:') and (problem := _partial_problem(value, partial_keys)):

@@ -10,9 +10,10 @@ from django.core.management import call_command
 from django.db import transaction
 from django.utils import timezone
 
-from core.models import Jaminan, Loan, LoanPayment, Member, Tanggungan, TanggunganPayment
+from core.models import Jaminan, Loan, LoanPayment, Member, Savings, Tanggungan, TanggunganPayment
 
-from .plan import build_plan
+from . import anggota
+from .plan import Items, build_plan
 from .reader import read_sheet
 
 MEMBER_PREFIX = 'IMP-'
@@ -69,6 +70,16 @@ def existing_keys():
 def make_plan(path, decisions=None, accept_suggestions=False, today=None):
     sheet = read_sheet(path)
     plan = build_plan(sheet, existing_keys(), decisions, today or timezone.localdate(), accept_suggestions)
+    if any(member.member_id is None for member in plan.members) and (
+        anggota.imported_before('weekly') or Savings.objects.filter(account_number__startswith='SJ-').exists()
+    ):
+        # Impor bulanan tidak menawarkan hubungan ke anggota yang sudah ada, jadi harus yang pertama.
+        items = Items(decisions or {}, accept_suggestions)
+        items.add('urutan-impor', 'urutan', [], '',
+                  'Impor mingguan atau tabungan sudah masuk lebih dulu, sedangkan impor ini masih membuat anggota baru. '
+                  'Orang yang sama bisa menjadi dua anggota.', '', True, r'lanjut')
+        plan.items += items.all
+        plan.unresolved += items.unresolved()
     known = set(Tanggungan.objects.exclude(import_key='').values_list('import_key', flat=True))
     for tanggungan in plan.tanggungan:
         tanggungan.existing = _tanggungan_key(tanggungan) in known
@@ -82,6 +93,14 @@ def _jaminan_kind(text):
     if any(word in lowered for word in ('tanah', 'sertifikat', 'shm', 'akta')):
         return Jaminan.JenisPenjamin.SURAT_TANAH
     return Jaminan.JenisPenjamin.LAINNYA
+
+
+def new_member(name, address, **fields):
+    """Anggota baru hasil impor (ID IMP-nnnn). Akun simpanan pokok/wajib sengaja tidak dibuat."""
+    member = Member(id_member=f'{MEMBER_PREFIX}{_next_member_code() + 1:04d}', name=name[:255], address=address or '-',
+                    phone_number='', **fields)
+    member.save()
+    return member
 
 
 def _next_member_code():
