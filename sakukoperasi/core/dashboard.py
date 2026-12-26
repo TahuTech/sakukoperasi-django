@@ -6,7 +6,7 @@ from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Loan, LoanPenalty, Member, Savings, SavingsProduct, SavingsTransaction
+from .models import Loan, LoanPenalty, Member, Savings, SavingsProduct, SavingsTransaction, Tanggungan, TanggunganPayment
 
 ZERO = Decimal('0')
 
@@ -79,6 +79,17 @@ def build_dashboard(user):
             'note': 'Total denda terutang',
             'url': _changelist('loanpenalty', 'is_paid__exact=0'),
             'tone': 'warning' if penalties['count'] else 'success',
+        })
+
+    if can('member.view_tanggungan'):  # hanya superuser; sengaja terpisah dari total sisa pinjaman
+        initial = Tanggungan.objects.aggregate(total=Sum('initial_amount'))['total'] or ZERO
+        paid = TanggunganPayment.objects.aggregate(total=Sum('amount'))['total'] or ZERO
+        cards.append({
+            'label': 'Tanggungan',
+            'money': initial - paid,
+            'note': 'Total sisa, di luar pinjaman',
+            'url': _changelist('tanggungan'),
+            'tone': 'neutral',
         })
 
     if can('member.view_savings'):

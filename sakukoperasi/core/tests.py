@@ -33,7 +33,7 @@ from .models import (
     add_months,
     rupiah,
 )
-from .kasir.forms import PenaltyForm
+from .kasir.forms import LoanForm, PenaltyForm
 from .kasir.views import save_once
 from .member_savings import deposit, process_exit, summary
 from .savings_interest import calculate_interest, post_monthly_interest
@@ -578,6 +578,20 @@ class ConcurrencyTests(TransactionTestCase):
 
         self.assertEqual(results, [True])
         self.assertEqual([type(error) for error in errors], [ValidationError] * 4)
+
+    def test_parallel_monthly_loans_get_different_contract_numbers(self):
+        rate = create_rate(MONTHLY)
+        members = [create_member(f'K{i:03d}') for i in range(5)]
+        jaminan = [Jaminan.objects.create(member=m, jenis_penjamin='bpkb') for m in members]
+        user = get_user_model().objects.create_user('kasir', password='x')
+        forms = [LoanForm({'rate': rate.pk, 'jaminan': j.pk}, member=m) for m, j in zip(members, jaminan)]
+        self.assertTrue(all(form.is_valid() for form in forms))
+
+        errors = self.run_parallel(lambda i: save_once(uuid.uuid4(), forms[i], user), count=5)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(Loan.objects.values_list('legacy_contract_no', flat=True)),
+                         ['1434', '1435', '1436', '1437', '1438'])
 
     def test_parallel_payments_do_not_exceed_remaining(self):
         member = create_member()
@@ -1195,7 +1209,7 @@ class AdminUiTests(LoanTestMixin, TestCase):
 
     def test_menu_is_grouped_by_domain(self):
         groups = [app['name'] for app in self.client.get('/admin/').context['app_list']]
-        self.assertEqual(groups[:4], ['Anggota', 'Pinjaman', 'Simpanan', 'Pengaturan'])
+        self.assertEqual(groups[:5], ['Anggota', 'Pinjaman', 'Tanggungan', 'Simpanan', 'Pengaturan'])
 
     def test_dashboard_cards(self):
         loan = self.create_weekly(loan_date=date(2026, 1, 1))

@@ -54,12 +54,19 @@ class Command(BaseCommand):
             plan, counts = importer.run(path, commit, decisions, options['terima_saran'], backup)
         except SheetError as exc:
             raise CommandError(str(exc)) from exc
+        except importer.ImportRejected as exc:
+            plan = importer.make_plan(path, decisions, options['terima_saran'])
+            self._write(plan, None, options, False)
+            raise CommandError(
+                f'Commit ditolak, tidak ada yang masuk: {exc}\n' + '\n'.join(exc.blockers[:20])
+            ) from exc
         except importer.ImportBlocked as exc:
             plan = importer.make_plan(path, decisions, options['terima_saran'])
             self._write(plan, None, options, False)
             raise CommandError(
                 f'Commit ditolak, tidak ada yang masuk: {len(exc.items)} item tinjauan belum diputuskan. '
-                'Isi kolom "keputusan" di tinjauan.csv lalu ulangi dengan --keputusan, atau pakai --terima-saran.'
+                'Isi kolom "keputusan" di tinjauan.csv lalu ulangi dengan --keputusan, atau pakai --terima-saran '
+                '(item tanpa saran tetap harus diputuskan sendiri).'
             ) from exc
         except importer.ImportFailed as exc:
             raise CommandError(str(exc)) from exc
@@ -68,6 +75,10 @@ class Command(BaseCommand):
         style = self.style.SUCCESS if commit else self.style.WARNING
         self.stdout.write(style('COMMIT selesai.' if commit else 'DRY-RUN selesai, tidak ada data yang disimpan.'))
         self.stdout.write(f'Laporan: {folder}')
+        for line in report.excel_check(plan) + report.overlap_totals(plan):
+            self.stdout.write(line)
+        if plan.blockers:
+            self.stdout.write(self.style.ERROR(f'COMMIT AKAN DITOLAK: berkas tidak terbaca dengan benar ({len(plan.blockers)} masalah).'))
         if not commit and plan.unresolved:
             self.stdout.write(f'Butuh keputusan: {len(plan.unresolved)} item (lihat tinjauan.csv).')
 

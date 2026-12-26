@@ -3,10 +3,10 @@
   {% for row in results %}
   <li><a href="{% url 'kasir:anggota' row.pk %}">
     <strong>{{ row.name }}</strong>
-    <small>{{ row.id_member }} · Mingguan {{ row.id_week }} · Bulanan {{ row.id_month }}{% if not row.is_active %} · nonaktif{% endif %}</small>
+    <small>{{ row.id_member }} · Mingguan {{ row.id_week }} · Bulanan {{ row.id_month }}{% if row.matched_contract %} · <strong>Kontrak {{ row.matched_contract }}</strong>{% endif %}{% if not row.is_active %} · nonaktif{% endif %}</small>
   </a></li>
   {% empty %}
-  <li class="kosong">Tidak ada anggota dengan nama atau ID “{{ query }}”.</li>
+  <li class="kosong">Tidak ada anggota dengan nama, ID, atau nomor kontrak “{{ query }}”.</li>
   {% endfor %}
 </ul>
 {% endif %}
