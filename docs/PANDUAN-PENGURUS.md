@@ -102,6 +102,12 @@ dicatat otomatis (dari kasir maupun admin); denda yang dibayar sebelum pembaruan
 keduanya. Pencairan pinjaman tidak mencatat petugas.
 3. Tekan **Simpan**, periksa nama dan nominal di layar konfirmasi, lalu **Ya, simpan**.
 
+**Daftar tunggakan.** Tombol **Daftar tunggakan** di beranda kasir menampilkan siapa yang harus ditagih: pinjaman
+dikelompokkan menurut lama telat (dihitung dari jatuh tempo terlama yang belum dibayar), dan simpanan wajib terpisah.
+Bisa dicari menurut nama atau alamat, lalu dicetak di kertas A4 (mendatar) dengan tombol **Cetak**; yang tercetak adalah
+yang sedang tampil. Halaman ini hanya membaca. Pinjaman yang angsurannya tidak menunggak tetapi masih punya denda, dan
+Tanggungan, tidak ada di sini.
+
 Menambah anggota, membuka akun/rekening simpanan, mendaftarkan jaminan, menginput denda,
 serta mengatur tarif tetap lewat admin (`/admin/`).
 
@@ -112,6 +118,7 @@ centang itu hanya untuk yang boleh membuka admin (menu Anggota, Laporan, Pengatu
 |---|---|
 | Mencari anggota | view member |
 | Bayar angsuran | view loan, add loan payment |
+| Daftar tunggakan | view loan (simpanan wajib: view member savings account) |
 | Bayar denda | view loan, view loan penalty, change loan penalty |
 | Setor / tarik simpanan | view savings, add savings transaction |
 | Pinjaman baru | view loan, add loan |

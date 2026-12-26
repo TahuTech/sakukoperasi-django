@@ -12,13 +12,14 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Max, Q, Sum
 from django.utils import timezone
 
 from .models import (
     Loan,
     LoanPenalty,
     MemberSavingsAccount,
+    Savings,
     SavingsDueRate,
     SavingsProduct,
     SavingsTransaction,
@@ -50,6 +51,15 @@ def total_deposited(savings):
     ).aggregate(total=Sum('amount'))['total'] or ZERO
 
 
+def billed_months(account, as_of):
+    """Bulan simpanan wajib yang sudah jatuh tempo: sejak bulan buka akun s.d. bulan lalu."""
+    last_month = previous_month(as_of)
+    member = account.member
+    if not member.is_active and member.inactive_date:
+        last_month = min(last_month, previous_month(member.inactive_date))
+    return iter_months(account.opened_date, last_month)
+
+
 def obligation(account, product, as_of):
     """Total kewajiban yang sudah jatuh tempo (pokok: saat buka; wajib: s.d. bulan lalu)."""
     if product.billing == SavingsProduct.Billing.ONCE:
@@ -57,16 +67,37 @@ def obligation(account, product, as_of):
     if product.billing != SavingsProduct.Billing.MONTHLY:
         return ZERO
 
-    last_month = previous_month(as_of)
-    member = account.member
-    if not member.is_active and member.inactive_date:
-        last_month = min(last_month, previous_month(member.inactive_date))
-    if last_month < first_of_month(account.opened_date):
-        return ZERO
-    return sum(
-        (SavingsDueRate.amount_for(product, month) for month in iter_months(account.opened_date, last_month)),
-        ZERO,
+    return sum((SavingsDueRate.amount_for(product, month) for month in billed_months(account, as_of)), ZERO)
+
+
+def mandatory_arrears(as_of, extra=None):
+    """
+    Rekening simpanan wajib yang menunggak, dengan `arrears`, `oldest_due` (bulan terlama yang belum lunas),
+    dan `last_paid`. Angkanya sama dengan `summary`, tetapi nominal dan setoran diambil sekaligus.
+    Akun yang sudah ditutup tidak ikut karena tidak bisa menerima setoran.
+    """
+    rates = list(
+        SavingsDueRate.objects.filter(product__code=SavingsProduct.MANDATORY)
+        .order_by('-effective_from').values_list('effective_from', 'amount')
     )
+    deposits = Q(transactions__transaction_type=SavingsTransaction.TransactionType.DEPOSIT)
+    accounts = (
+        Savings.objects.filter(extra or Q(), product__code=SavingsProduct.MANDATORY, member_account__is_active=True)
+        .select_related('member_account__member')
+        .annotate(deposited=Sum('transactions__amount', filter=deposits),
+                  last_paid=Max('transactions__transaction_date', filter=deposits))
+    )
+    result = []
+    for savings in accounts:
+        deposited, due, savings.oldest_due = savings.deposited or ZERO, ZERO, None
+        for month in billed_months(savings.member_account, as_of):
+            due += next((amount for start, amount in rates if start <= month), ZERO)
+            if savings.oldest_due is None and due > deposited:
+                savings.oldest_due = month
+        savings.arrears = max(due - deposited, ZERO)
+        if savings.arrears:
+            result.append(savings)
+    return result
 
 
 def summary(account, as_of=None):

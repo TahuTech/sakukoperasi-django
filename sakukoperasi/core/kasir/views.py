@@ -2,6 +2,7 @@
 
 import uuid
 from functools import wraps
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
@@ -18,6 +19,7 @@ from django.views.decorators.http import require_GET
 from ..clock import clock_problem
 from ..models import KasirSubmission, Member
 from . import data, forms
+from . import tunggakan as arrears
 
 ALREADY_SAVED = 'Transaksi ini sudah tersimpan sebelumnya, tidak dicatat dua kali.'
 
@@ -142,6 +144,28 @@ def cari(request):
     """Potongan HTML hasil pencarian untuk pencarian langsung saat mengetik."""
     query = request.GET.get('q', '')
     return render(request, 'kasir/_hasil.html', {'query': query, 'results': data.search_members(query)})
+
+
+@requires('member.view_loan')
+@require_GET
+def tunggakan(request):
+    """Daftar tunggakan untuk menagih; hanya membaca."""
+    user = request.user
+    tab = request.GET.get('tab') if request.GET.get('tab') in arrears.TABS else 'semua'
+    sort = request.GET.get('urut') if request.GET.get('urut') in arrears.SORTS else 'terbesar'
+    query = request.GET.get('q', '').strip()
+    sees_savings = user.has_perm('member.view_membersavingsaccount')
+    return page(request, 'kasir/tunggakan.html', {
+        **arrears.overview(tab, query, sort, sees_savings),
+        'tab': tab, 'tab_label': arrears.TABS[tab], 'sort': sort, 'sorts': arrears.SORTS.items(), 'query': query,
+        'tabs': [(code, label, '?' + urlencode({'tab': code, 'q': query, 'urut': sort}))
+                 for code, label in arrears.TABS.items()],
+        'savings_hidden': tab in ('semua', 'wajib') and not sees_savings,
+        # Sama dengan izin halaman tujuannya.
+        'can_pay': user.has_perms(['member.view_member', 'member.add_loanpayment']),
+        'can_deposit': user.has_perms(
+            ['member.view_member', 'member.view_savings', 'member.add_savingstransaction']),
+    })
 
 
 # --- Transaksi ---

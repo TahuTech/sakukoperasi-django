@@ -66,6 +66,13 @@
     update();
   }
 
+  // Tombol cetak hanya berguna dengan JavaScript; tanpa itu, cetak lewat menu browser.
+  const print = document.querySelector('[data-cetak]');
+  if (print) {
+    print.hidden = false;
+    print.addEventListener('click', () => window.print());
+  }
+
   // Cegah klik ganda pada tombol simpan. Server juga menolak token yang sudah dipakai.
   document.querySelectorAll('form[data-sekali]').forEach((form) => {
     let sent = false;

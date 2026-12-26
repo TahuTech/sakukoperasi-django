@@ -17,6 +17,7 @@
     {% else %}
     <p class="kartu">Akun Anda belum punya hak melihat data anggota.</p>
     {% endif %}
+    {% if perms.member.view_loan and not member %}<a class="tombol" href="{% url 'kasir:tunggakan' %}">Daftar tunggakan</a>{% endif %}
 
     {% if member %}
     <section class="anggota" aria-label="Anggota terpilih">
