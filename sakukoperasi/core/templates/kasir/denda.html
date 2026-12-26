@@ -15,7 +15,7 @@
         <span>
           <strong>{{ penalty.amount|rupiah }}</strong>
           <small>{{ penalty.reason }}</small>
-          <small>{{ penalty.loan.get_loan_type_display }} {{ penalty.loan.number_label }} · {{ penalty.penalty_date|date:"j M Y" }}</small>
+          <small>{{ penalty.loan.full_label }} · {{ penalty.penalty_date|date:"j M Y" }}</small>
         </span>
       </label>
       {% endfor %}

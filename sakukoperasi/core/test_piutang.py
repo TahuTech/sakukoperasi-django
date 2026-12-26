@@ -16,9 +16,10 @@ from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from core.kasir.data import search_members
-from core.models import Jaminan, Loan, LoanPayment, Member, Savings, SavingsTransaction, MemberSavingsAccount
-from core.piutang import importer, report
+from core.models import Jaminan, Loan, LoanPayment, Member, MemberSavingsAccount, Savings, SavingsTransaction, Tanggungan
+from core.piutang import importer, reader, report
 from core.piutang.dates import parse_comment, parse_date_text
+from core.piutang.plan import build_plan
 from core.piutang.reader import SheetError, read_sheet, split_name
 
 HEADER = ['no anggota', 'tanggal', 'alamat', 'nama', 'cicilan', 'pinjaman', 'bunga', 'total'] + [
@@ -38,7 +39,10 @@ def build_workbook(path, rows):
     for row in rows:
         values = [None] * 26
         values[0], values[1], values[2], values[3] = row['no'], row['date'], row.get('addr', 'Dusun A'), row['name']
+        if row.get('swapped'):
+            values[2], values[3] = values[3], values[2]
         values[4], values[5] = row.get('tenor'), row.get('loan')
+        values[20] = row.get('sisa')
         if row.get('loan') and row.get('tenor'):
             values[7] = row.get('total', row['loan'] * (1 + Decimal(row['tenor']) * Decimal('0.02')))
         if row.get('total') is not None:
@@ -129,6 +133,9 @@ class ReaderTests(_Base):
             read_sheet(self.path)
 
 
+CLOSE_OLD = {'tumpang:601': 'tutup-lama'}  # tidak punya saran, jadi selalu harus diputuskan
+
+
 def sample_rows():
     return [
         # Satu orang, dua kontrak (rujukan kurung), riwayat tanpa tanggal + bertanggal.
@@ -167,6 +174,7 @@ def sample_rows():
         {'no': 1051, 'date': datetime(2021, 1, 5), 'name': 'Fani Ganda', 'tenor': 1, 'loan': Decimal(500000),
          'pay': [(1, 510000, None)]},
         {'no': 0, 'date': datetime(2022, 12, 31), 'name': 'Gita ( Tutup tahun', 'loan': Decimal(27000000)},
+        {'no': 1052, 'date': datetime(2021, 2, 5), 'name': 'Tono Fiktif', 'loan': Decimal(700000)},  # tenor kosong
         # Komentar tanggal tak jelas dan tanggal sebelum pinjaman.
         {'no': 501, 'date': datetime(2023, 1, 1), 'name': 'Hadi Samaran', 'tenor': 6, 'loan': Decimal(600000),
          'pay': [(1, 100000, comment('2023')), (2, 100000, comment('1 Januari 2020')),
@@ -182,7 +190,7 @@ def sample_rows():
 class ImportTests(_Base):
     def run_import(self, commit=True, accept=True, decisions=None, rows=None):
         path = self.make(rows or sample_rows())
-        return importer.run(path, commit, decisions, accept)
+        return importer.run(path, commit, {**CLOSE_OLD, **(decisions or {})}, accept)
 
     def items(self, plan, code):
         return [item for item in plan.items if item.code == code]
@@ -390,7 +398,7 @@ class ImportTests(_Base):
         backup = mock.Mock()
         importer.run(self.make(sample_rows()), False, None, True, backup)
         backup.assert_not_called()
-        importer.run(self.path, True, None, True, backup)
+        importer.run(self.path, True, CLOSE_OLD, True, backup)
         backup.assert_called_once()
 
     def test_blocked_commit_does_not_make_a_backup(self):
@@ -416,6 +424,284 @@ class ImportTests(_Base):
         loan = Loan.objects.get(legacy_contract_no='101')
         with self.assertRaises(IntegrityError), transaction.atomic():
             Loan.objects.filter(pk=Loan.objects.get(legacy_contract_no='150').pk).update(legacy_contract_no=loan.legacy_contract_no)
+
+
+def loan_row(no, name, day, addr='Dusun A', **extra):
+    """Pinjaman 1.000.000 tenor 6: total 1.120.000."""
+    return {'no': no, 'date': day, 'name': name, 'addr': addr, 'tenor': 6, 'loan': Decimal(1000000), **extra}
+
+
+class SwappedColumnTests(_Base):
+    def rows(self, swapped=True):
+        return [
+            loan_row(1305, 'Andi Contoh', datetime(2024, 1, 1), 'Dusun Mawar'),
+            loan_row(1306, 'Budi Fiktif', datetime(2024, 1, 6), 'Dusun Mawar', swapped=swapped),
+            loan_row(1307, 'Citra Rekaan (1305)', datetime(2024, 1, 7), 'Dusun Melati', swapped=swapped),
+        ]
+
+    def test_name_and_address_are_swapped_from_contract_1306(self):
+        sheet = read_sheet(self.make(self.rows()))
+        self.assertEqual([(r.name, r.address) for r in sheet.rows], [
+            ('Andi Contoh', 'Dusun Mawar'), ('Budi Fiktif', 'Dusun Mawar'), ('Citra Rekaan', 'Dusun Melati')])
+        self.assertEqual(sheet.rows[2].refs, ['1305'])
+        self.assertEqual(sheet.swapped_from_row, 3)
+        self.assertEqual(importer.make_plan(self.path, {}, True).blockers, [])
+
+    def test_commit_is_refused_when_a_name_is_a_village(self):
+        # Kolom di Excel ternyata tidak tertukar: hasil penukaran menjadikan desa sebagai nama.
+        path, backup = self.make(self.rows(swapped=False)), mock.Mock()
+        with self.assertRaises(importer.ImportRejected) as ctx:
+            importer.run(path, True, None, True, backup)
+        self.assertEqual(len(ctx.exception.blockers), 1)
+        self.assertIn('Dusun Mawar', ctx.exception.blockers[0])
+        backup.assert_not_called()
+        self.assertEqual(Member.objects.count(), 0)
+
+    def test_village_check_ignores_case_and_spaces(self):
+        rows = [loan_row(1, 'Andi Contoh', datetime(2024, 1, 1), 'Dusun Mawar'),
+                loan_row(2, 'dusunmawar', datetime(2024, 1, 2), 'Dusun Melati')]
+        self.assertEqual(len(importer.make_plan(self.make(rows), {}, True).blockers), 1)
+
+    def test_command_reports_the_refusal(self):
+        self.make(self.rows(swapped=False))
+        folder = Path(self.tmp.name) / 'tertukar'
+        with self.assertRaisesMessage(CommandError, 'nama desa'):
+            call_command('import_piutang', str(self.path), '--commit', '--terima-saran', '--sudah-backup',
+                         '--keluaran', str(folder), stdout=StringIO())
+        self.assertIn('COMMIT DITOLAK: berkas tidak terbaca', (folder / 'laporan.txt').read_text(encoding='utf-8'))
+
+
+class ManualRemainingTests(_Base):
+    def plan(self, decisions=None, accept=False, **row):
+        rows = [loan_row(701, 'Joko Samaran', datetime(2024, 1, 1), **row)]
+        return importer.make_plan(self.make(rows), decisions or {}, accept)
+
+    def item(self, plan):
+        return next((i for i in plan.items if i.code == 'sisa-manual'), None)
+
+    def test_typed_remaining_needs_a_human_decision(self):
+        plan = self.plan(accept=True, pay=[(1, 1000000, comment('1 Februari 2024'))], sisa=0)
+        item = self.item(plan)
+        self.assertEqual((item.suggestion, item.unresolved), ('', True))  # --terima-saran tidak menebak
+        self.assertEqual(plan.loans[0].remaining, plan.loans[0].total_due - 1000000)
+
+    def test_decision_can_follow_excel_or_the_calculation(self):
+        row = {'pay': [(1, 1000000, comment('1 Februari 2024'))], 'sisa': 50000}
+        loan = self.plan({'sisa:701': 'excel'}, **row).loans[0]
+        self.assertEqual(loan.remaining, Decimal(50000))
+        self.assertIn('bukan uang masuk', loan.payments[-1].note)
+        self.assertEqual(loan.payments[-1].date, date(2024, 2, 1))
+        plan = self.plan({'sisa:701': 'hitung'}, **row)
+        self.assertEqual((plan.loans[0].adjusted, plan.unresolved), (0, []))
+
+    def test_formula_that_misses_a_payment_suggests_the_calculation(self):
+        self.make([loan_row(701, 'Joko Samaran', datetime(2024, 1, 1), pay=[(1, 100000, None), (2, 300000, None)])])
+        workbook = openpyxl.load_workbook(self.path)
+        workbook['Sekarang (2)']['U2'] = '=H2-I2-K2'
+        row = read_sheet(self.path).rows[0]
+        row.remaining = Decimal(1020000)  # openpyxl tidak menyimpan hasil rumus; Excel yang melakukannya
+        self.assertTrue(row.remaining_differs)
+        workbook.save(self.path)
+        reader._read_formulas(self.path, 'Sekarang (2)', [row])
+        plan = build_plan(reader.Sheet([row], [], 0), {}, {}, date(2024, 6, 1), True)
+        item = self.item(plan)
+        self.assertEqual((item.suggestion, item.allowed, item.unresolved), ('hitung', 'hitung', False))
+        self.assertIn('melewatkan p2.', item.issue)
+
+    def test_matching_empty_or_overpaid_remaining_is_not_reviewed(self):
+        self.assertIsNone(self.item(self.plan(pay=[(1, 120000, None)], sisa=1000000)))
+        self.assertIsNone(self.item(self.plan(pay=[(1, 120000, None)])))
+        self.assertIsNone(self.item(self.plan(pay=[(1, 1124000, None)], sisa=0)))
+
+    def test_excel_totals_ignore_decisions(self):
+        row = {'pay': [(1, 1000000, None)], 'sisa': 0}
+        for decision in ('hitung', 'excel'):
+            text = '\n'.join(report.excel_check(self.plan({'sisa:701': decision}, **row)))
+            self.assertIn('terbaca: 1', text)
+            self.assertIn('Rp 120.000 dari 1 pinjaman', text)
+            self.assertIn('Sisa Tanggungan: Rp 0', text)
+
+
+class TanggunganImportTests(_Base):
+    def rows(self, **extra):
+        return [
+            loan_row(700, 'Lina Rekaan', datetime(2024, 1, 1), sisa=1120000),
+            {'no': 0, 'date': datetime(2022, 12, 31), 'name': 'Gita ( Tutup tahun 9 )', 'loan': Decimal(27000000),
+             'total': 27000000, 'pay': [(1, 22000000, comment('17 april 2023'))], 'sisa': 5000000, **extra},
+        ]
+
+    def test_row_zero_becomes_a_tanggungan_once(self):
+        for _ in range(2):
+            plan, _counts = importer.run(self.make(self.rows()), True)
+        self.assertEqual(plan.items, [])
+        item = Tanggungan.objects.get()
+        self.assertEqual((item.name, item.member, item.notes), ('Gita', None, 'Tanggungan tutup tahun 9'))
+        self.assertEqual((item.initial_amount, item.total_paid, item.remaining), (27000000, 22000000, 5000000))
+        self.assertEqual((item.date, item.payments.get().payment_date), (date(2022, 12, 31), date(2023, 4, 17)))
+        self.assertEqual(Loan.objects.get().legacy_contract_no, '700')
+        self.assertFalse(Member.objects.filter(name='Gita').exists())
+
+    def test_dry_run_reports_both_totals_and_saves_nothing(self):
+        plan, _ = importer.run(self.make(self.rows()), False)
+        text = report.summary(plan, None, False)
+        for expected in ('Rp 1.120.000 dari 1 pinjaman', 'Sisa Tanggungan: Rp 5.000.000', 'keduanya: Rp 6.120.000'):
+            self.assertIn(expected, text)
+        self.assertFalse(Tanggungan.objects.exists())
+
+    def test_incomplete_or_repeated_row_refuses_the_commit(self):
+        for rows in (self.rows(date=None), self.rows() + self.rows()[1:]):
+            with self.assertRaises(importer.ImportRejected):
+                importer.run(self.make(rows), True, None, True)
+
+
+class OverlapDecisionTests(_Base):
+    """Kontrak 811 (total 1.000.000, sisa 700.000) belum lunas ketika 812 dimulai."""
+
+    def rows(self):
+        return [
+            loan_row(811, 'Mira Karangan', datetime(2022, 1, 1), 'Dusun Mawar', total=1000000, note='titipan',
+                     pay=[(1, 300000, comment('1 Februari 2022'))]),
+            loan_row(812, 'Mira Karangan', datetime(2023, 1, 1), 'Dusun Mawar'),
+        ]
+
+    def run_with(self, choice, commit=True, accept=False):
+        return importer.run(self.make(self.rows()), commit, {'tumpang:811': choice} if choice else {}, accept)[0]
+
+    def loan(self, number):
+        return Loan.objects.get(legacy_contract_no=number)
+
+    def test_there_is_no_suggestion_so_it_must_be_decided(self):
+        plan = self.run_with('', commit=False, accept=True)
+        item = plan.unresolved[0]
+        self.assertEqual((item.key, item.suggestion), ('tumpang:811', ''))
+        self.assertEqual(item.choices, 'tetap-ditagih / beda-orang / tutup-lama / lewati-lama')
+        self.assertIn('Belum diputuskan, tidak ikut dihitung di bawah: 1 pinjaman, Rp 700.002', report.overlap_totals(plan))
+        with self.assertRaises(importer.ImportBlocked):
+            self.run_with('', accept=True)
+
+    def test_still_billed_moves_the_remainder_to_tanggungan(self):
+        plan = self.run_with('tetap-ditagih')
+        old, new = self.loan('811'), self.loan('812')
+        item = Tanggungan.objects.get()
+        self.assertEqual((item.member, item.name), (new.member, 'Mira Karangan'))
+        self.assertEqual(item.remaining, 700000)  # sisa Excel, bukan 700.002 hasil pembulatan angsuran
+        self.assertIn('nomor kontrak 811', item.notes)
+        self.assertEqual((old.member, old.status, new.status), (new.member, 'lunas', 'telat'))
+        closing = old.payments.order_by('-payment_date').first()
+        self.assertIn('dipindah ke Tanggungan (bukan uang masuk)', closing.notes)
+        self.assertEqual(old.notes, 'titipan; Sisa dipindah ke Tanggungan')
+        text = report.summary(plan, None, True)
+        self.assertIn('Dipindah ke Tanggungan (tetap-ditagih): 1 pinjaman, Rp 700.000', text)
+        self.assertIn('Ditutup, dianggap lunas (tutup-lama): 0 pinjaman, Rp 0', text)
+        self.assertIn('Total sisa Tanggungan: Rp 700.000', text)
+        self.run_with('tetap-ditagih')  # impor ulang tidak menggandakan
+        self.assertEqual((Tanggungan.objects.count(), Loan.objects.count()), (1, 2))
+
+    def test_different_person_gets_a_separate_member_and_stays_open(self):
+        plan = self.run_with('beda-orang')
+        old, new = self.loan('811'), self.loan('812')
+        self.assertNotEqual(old.member, new.member)
+        self.assertEqual((old.member.name, old.status, old.payments.count()), ('Mira Karangan', 'telat', 1))
+        self.assertEqual(new.status, 'telat')
+        self.assertFalse(Tanggungan.objects.exists())
+        self.assertIn('Tetap berjalan sebagai anggota terpisah (beda-orang): 1 pinjaman, Rp 700.002',
+                      report.overlap_totals(plan))
+        # Kontrak berikutnya milik pemilik kontrak terbaru, bukan anggota yang dipisah.
+        rows = self.rows() + [loan_row(813, 'Mira Karangan', datetime(2024, 1, 1), 'Dusun Mawar')]
+        plan = importer.make_plan(self.make(rows), {})
+        self.assertEqual([(m.member_id, [x.key for x in m.loans]) for m in plan.members], [(new.member_id, ['813'])])
+
+    def test_closing_is_reported_separately(self):
+        plan = self.run_with('tutup-lama')
+        self.assertEqual(self.loan('811').status, 'lunas')
+        self.assertFalse(Tanggungan.objects.exists())
+        self.assertIn('Ditutup, dianggap lunas (tutup-lama): 1 pinjaman, Rp 700.002', report.overlap_totals(plan))
+
+    def test_each_old_contract_is_decided_on_its_own(self):
+        rows = [loan_row(810, 'Mira Karangan', datetime(2021, 1, 1), 'Dusun Mawar')] + self.rows()
+        importer.run(self.make(rows), True, {'tumpang:810': 'tutup-lama', 'tumpang:811': 'tetap-ditagih'})
+        self.assertEqual(Tanggungan.objects.get().import_key, 'kontrak-811')
+
+    def test_typed_remaining_is_what_gets_billed(self):
+        rows = self.rows()
+        rows[0]['sisa'] = 250000
+        importer.run(self.make(rows), True, {'sisa:811': 'excel', 'tumpang:811': 'tetap-ditagih'})
+        self.assertEqual(Tanggungan.objects.get().initial_amount, 250000)
+
+
+class PartialMergeTests(_Base):
+    def rows(self, last_name='Nani Fiktif'):
+        def paid(no, year, addr, name='Nani Fiktif'):
+            return loan_row(no, name, datetime(year, 1, 1), addr, pay=[(1, 1120000, None)])
+        return [paid(821, 2019, 'Dusun Mawar'), paid(822, 2020, 'Dusun Mawar'), paid(823, 2021, 'Dusun Mawar'),
+                paid(824, 2022, 'Perumahan Z', last_name), paid(825, 2023, 'Gang Kenanga', last_name)]
+
+    def groups(self, key, value, **kwargs):
+        plan = importer.make_plan(self.make(self.rows(**kwargs)), {key: value})
+        return plan, [[loan.key for loan in member.loans] for member in plan.members]
+
+    def test_only_the_named_contracts_are_merged(self):
+        # 823 dikeluarkan dari kelompok otomatis 821+822; keempatnya tidak ikut tergabung.
+        plan, groups = self.groups('alamat:nani fiktif', 'gabung: 823 + 824')
+        self.assertEqual(groups, [['821', '822'], ['823', '824'], ['825']])
+        self.assertEqual(plan.unresolved, [])
+        self.assertIn('821+822+823 (Dusun Mawar) / 824 (Perumahan Z)', plan.items[0].issue)
+        self.assertEqual(plan.items[0].choices, 'gabung / pisah / gabung:nomor+nomor')
+
+    def test_several_groups_and_full_merge(self):
+        self.assertEqual(self.groups('alamat:nani fiktif', 'gabung:821+825,823+824')[1],
+                         [['821', '825'], ['822'], ['823', '824']])
+        self.assertEqual(self.groups('alamat:nani fiktif', 'gabung')[1], [['821', '822', '823', '824', '825']])
+
+    def test_similar_names_can_be_partly_merged(self):
+        rows = self.rows('Nanni Fiktif')
+        decisions = {'mirip:nani fiktif|nanni fiktif': 'gabung:823+824', 'alamat:nanni fiktif': 'pisah'}
+        importer.run(self.make(rows), True, decisions)
+        owner = {loan.legacy_contract_no: loan.member_id for loan in Loan.objects.all()}
+        self.assertEqual(owner['823'], owner['824'])
+        self.assertEqual(owner['821'], owner['822'])
+        self.assertEqual(len(set(owner.values())), 3)
+
+    def test_wrong_numbers_are_refused(self):
+        for value, message in (('gabung:823+999', '999 tidak ada'), ('gabung:823+824,823+825', 'dua kali'),
+                               ('gabung:823', 'tidak valid')):
+            plan, _ = self.groups('alamat:nani fiktif', value)
+            self.assertIn(message, plan.unresolved[0].error)
+
+
+class RenewalTests(_Base):
+    def rows(self, new_day, new_name='Kiki Palsu', paid='1 Maret 2024'):
+        return [
+            loan_row(801, 'Kiki Palsu', datetime(2023, 9, 1), 'Dusun Mawar', pay=[(1, 1120000, paid and comment(paid))]),
+            loan_row(802, new_name, new_day, 'Perumahan Z'),
+        ]
+
+    def plan(self, *args, decisions=None, **kwargs):
+        return importer.make_plan(self.make(self.rows(*args, **kwargs)), decisions or {})
+
+    def codes(self, plan):
+        return [(i.code, i.suggestion) for i in plan.items if i.needs_decision]
+
+    def test_new_loan_within_60_days_suggests_a_merge(self):
+        plan = self.plan(datetime(2024, 4, 30))  # tepat 60 hari
+        self.assertEqual(self.codes(plan), [('pinjaman-lanjutan', 'gabung')])
+        self.assertEqual(len(plan.members), 1)
+        self.assertTrue(plan.unresolved)
+
+    def test_similar_name_also_counts(self):
+        plan = self.plan(datetime(2024, 3, 5), new_name='Kikki Palsu')
+        self.assertEqual(self.codes(plan), [('pinjaman-lanjutan', 'gabung')])
+
+    def test_later_or_undated_settlement_keeps_the_old_review(self):
+        for plan in (self.plan(datetime(2024, 5, 1)), self.plan(datetime(2024, 3, 5), paid=None)):
+            self.assertEqual(self.codes(plan), [('alamat-beda', 'pisah')])
+            self.assertEqual(len(plan.members), 2)
+
+    def test_refusing_the_merge_does_not_ask_again(self):
+        for name in ('Kiki Palsu', 'Kikki Palsu'):
+            plan = self.plan(datetime(2024, 3, 5), new_name=name, decisions={'lanjutan:801~802': 'pisah'})
+            self.assertEqual((self.codes(plan), plan.unresolved, len(plan.members)), (
+                [('pinjaman-lanjutan', 'gabung')], [], 2))
 
 
 class CommandTests(_Base):
@@ -447,7 +733,7 @@ class CommandTests(_Base):
         with open(review, newline='', encoding='utf-8-sig') as handle:
             rows = list(csv.DictReader(handle))
         for row in rows:
-            row['keputusan'] = row['saran'] if row['perlu_keputusan'] == 'ya' else ''
+            row['keputusan'] = CLOSE_OLD.get(row['kunci'], row['saran']) if row['perlu_keputusan'] == 'ya' else ''
         with open(review, 'w', newline='', encoding='utf-8-sig') as handle:
             writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
             writer.writeheader()

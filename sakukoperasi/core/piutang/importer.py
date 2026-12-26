@@ -10,7 +10,7 @@ from django.core.management import call_command
 from django.db import transaction
 from django.utils import timezone
 
-from core.models import Jaminan, Loan, LoanPayment, Member
+from core.models import Jaminan, Loan, LoanPayment, Member, Tanggungan, TanggunganPayment
 
 from .plan import build_plan
 from .reader import read_sheet
@@ -22,6 +22,14 @@ class ImportBlocked(Exception):
     def __init__(self, items):
         self.items = items
         super().__init__(f'{len(items)} item tinjauan belum diputuskan atau tidak valid.')
+
+
+class ImportRejected(Exception):
+    """Berkas terbaca salah (mis. kolom tertukar); keputusan tinjauan tidak bisa melewatinya."""
+
+    def __init__(self, blockers):
+        self.blockers = blockers
+        super().__init__(f'berkas tidak terbaca dengan benar ({len(blockers)} masalah).')
 
 
 class _Rollback(Exception):
@@ -51,14 +59,20 @@ def load_decisions(path):
 
 
 def existing_keys():
+    # Hanya hasil impor (tanpa tarif). Nomor yang sudah dipakai pinjaman dari kasir bukan "sudah diimpor":
+    # penulisannya ditolak aturan nomor unik, bukan dilewati diam-diam.
     return dict(
-        Loan.objects.exclude(legacy_contract_no='').values_list('legacy_contract_no', 'member_id')
+        Loan.objects.filter(loan_rate_table__isnull=True).exclude(legacy_contract_no='').values_list('legacy_contract_no', 'member_id')
     )
 
 
 def make_plan(path, decisions=None, accept_suggestions=False, today=None):
     sheet = read_sheet(path)
-    return build_plan(sheet, existing_keys(), decisions, today or timezone.localdate(), accept_suggestions)
+    plan = build_plan(sheet, existing_keys(), decisions, today or timezone.localdate(), accept_suggestions)
+    known = set(Tanggungan.objects.exclude(import_key='').values_list('import_key', flat=True))
+    for tanggungan in plan.tanggungan:
+        tanggungan.existing = _tanggungan_key(tanggungan) in known
+    return plan
 
 
 def _jaminan_kind(text):
@@ -82,7 +96,7 @@ def _next_member_code():
 def write_plan(plan):
     """Tulis anggota, pinjaman, dan pembayaran. Panggil di dalam transaction.atomic()."""
     counter = _next_member_code()
-    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0}
+    created = {'members': 0, 'loans': 0, 'payments': 0, 'jaminan': 0, 'tanggungan': 0}
     for member_plan in plan.members:
         if member_plan.member_id:
             member = Member.objects.get(pk=member_plan.member_id)
@@ -96,7 +110,28 @@ def write_plan(plan):
             created['members'] += 1
         for loan_plan in member_plan.loans:
             _write_loan(member, loan_plan, created)
+    for tanggungan_plan in plan.tanggungan:
+        if not tanggungan_plan.existing:
+            _write_tanggungan(tanggungan_plan, created)
     return created
+
+
+def _tanggungan_key(plan):
+    return f'bulanan-{plan.key}'
+
+
+def _write_tanggungan(plan, created):
+    # Tidak ditautkan ke anggota: nama yang sama belum tentu orang yang sama. Admin bisa memilihnya nanti.
+    tanggungan = Tanggungan(
+        name=plan.row.name[:255], date=plan.loan_date, initial_amount=plan.principal, notes=plan.notes,
+        import_key=_tanggungan_key(plan),
+    )
+    tanggungan.save()
+    created['tanggungan'] += 1
+    for payment in plan.payments:
+        TanggunganPayment(
+            tanggungan=tanggungan, amount=payment.amount, payment_date=payment.date, notes=payment.note,
+        ).save()
 
 
 def _write_loan(member, loan_plan, created):
@@ -121,6 +156,12 @@ def _write_loan(member, loan_plan, created):
     except ValidationError as exc:
         raise ValidationError(f'Kontrak {loan_plan.key} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
+    if loan_plan.moved_amount:
+        Tanggungan(
+            member=member, date=loan_plan.moved_on, initial_amount=loan_plan.moved_amount,
+            notes=f'Sisa pinjaman lama, nomor kontrak {loan_plan.key}', import_key=f'kontrak-{loan_plan.key}',
+        ).save()
+        created['tanggungan'] += 1
     for payment in loan_plan.payments:
         LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
         created['payments'] += 1
@@ -133,6 +174,8 @@ def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
     hasil nyata (termasuk penolakan dari aturan model). Commit: backup dulu, lalu satu transaksi.
     """
     plan = make_plan(path, decisions, accept_suggestions)
+    if commit and plan.blockers:
+        raise ImportRejected(plan.blockers)
     if commit and plan.unresolved:
         raise ImportBlocked(plan.unresolved)
     if commit and backup:

@@ -106,7 +106,7 @@ class PaymentForm(TransactionForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.loans = [loan for loan in data.open_loans(self.member) if loan.remaining > 0]
-        self.fields['loan'].choices = [(str(loan.pk), loan.number_label) for loan in self.loans]
+        self.fields['loan'].choices = [(str(loan.pk), loan.full_label) for loan in self.loans]
         if self.loans and not self.is_bound and not self.initial:
             first = next((loan for loan in self.loans if loan.is_late), self.loans[0])
             self.initial = {'loan': str(first.pk), 'amount': plain_amount(first.default_payment)}
@@ -122,7 +122,7 @@ class PaymentForm(TransactionForm):
     def confirmation(self):
         loan, amount = self.loan_obj, self.cleaned_data['amount']
         rows = [
-            ('Pinjaman', f'{loan.get_loan_type_display()} {loan.number_label}'),
+            ('Pinjaman', loan.full_label),
             ('Sisa sekarang', rupiah(loan.remaining)),
             ('Sisa setelah bayar', rupiah(loan.remaining - amount)),
         ]
@@ -324,7 +324,9 @@ class LoanForm(TransactionForm):
         return self.instance
 
     def done_message(self):
+        contract = self.instance.legacy_contract_no
         return (f'Pinjaman {rupiah(self.instance.loan_amount)} untuk {self.member.name} tersimpan. '
+                + (f'Nomor kontrak {contract}. ' if contract else '') +
                 f'Serahkan {rupiah(self.instance.disbursed_amount)}.')
 
 
@@ -357,7 +359,7 @@ class PenaltyForm(TransactionForm):
         penalty = self.instance
         others = sum((p.amount for p in self.penalties if p.pk != penalty.pk), data.ZERO)
         rows = [
-            ('Pinjaman', f'{penalty.loan.get_loan_type_display()} {penalty.loan.number_label}'),
+            ('Pinjaman', penalty.loan.full_label),
             ('Tanggal denda', penalty.penalty_date.strftime('%d/%m/%Y')),
             ('Alasan', penalty.reason),
             ('Denda lain yang belum dibayar', rupiah(others)),

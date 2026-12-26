@@ -8,6 +8,7 @@ from .dashboard import build_dashboard
 MENU_GROUPS = (
     ('Anggota', ('member', 'jaminan', 'nasabah')),
     ('Pinjaman', ('loan', 'loanpayment', 'loanpenalty')),
+    ('Tanggungan', ('tanggungan',)),
     ('Simpanan', ('membersavingsaccount', 'savings', 'savingstransaction')),
     ('Pengaturan', ('loanrule', 'loanratetable', 'savingsproduct', 'savingsduerate', 'savingsinterestrule')),
 )

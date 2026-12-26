@@ -92,7 +92,7 @@ dari 35 hari sejak terakhir dipakai.
 
 Transaksi harian dikerjakan di halaman kasir (`http://localhost:8000/` di PC koperasi):
 
-1. Ketik nama atau ID di **Cari anggota**, lalu pilih orangnya.
+1. Ketik nama, ID, atau nomor kontrak di **Cari anggota**, lalu pilih orangnya.
 2. Pilih **Bayar angsuran**, **Setor simpanan**, **Tarik sukarela**, **Bayar denda**, atau **Pinjaman baru**.
    Tombol **Bayar denda** muncul bila ada denda belum dibayar; satu denda dibayar penuh sekali simpan
    dan tidak dapat dibatalkan.
@@ -119,6 +119,13 @@ centang itu hanya untuk yang boleh membuka admin (menu Anggota, Laporan, Pengatu
 | Melihat denda | view loan penalty |
 | Melihat transaksi hari ini | view loan payment, view savings transaction, view loan, view loan penalty |
 
+### Tanggungan (hanya admin)
+
+Admin → *Tanggungan* mencatat kewajiban di luar pinjaman: anggota atau nama, tanggal, jumlah awal, keterangan, dan
+riwayat pembayaran (tidak bisa diubah atau dihapus; petugas dan jam tercatat). Tanpa tenor, bunga, denda, atau jatuh
+tempo, dan tidak menghalangi anggota meminjam. Hanya akun *Superuser status* yang bisa melihatnya; petugas lain tidak bisa
+walau diberi semua izin. Totalnya tampil di dasbor admin, terpisah dari sisa pinjaman, dan tidak tampil di kasir.
+
 ### Impor piutang dari Excel (sekali jalan, oleh pengurus teknis)
 
 Memindahkan berkas `piutang bulanan.xlsx` (sheet "Sekarang (2)") ke aplikasi. Berkas Excel dan laporannya berisi
@@ -136,14 +143,23 @@ SakuKoperasi.exe impor-piutang "piutang bulanan.xlsx" --dry-run --keluaran lapor
 2. Buka `tinjauan.csv`. Untuk baris "perlu_keputusan = ya" (nomor ganda, nama sama beda alamat, nama mirip, tanggal
    bayar tidak jelas, kontrak lama yang masih bersisa padahal ada kontrak baru, dsb.) isi kolom `keputusan` dengan salah
    satu `pilihan`. Kolom `saran` adalah tindakan bila Anda tidak memutuskan.
+   `sisa-manual` (sisa di Excel berbeda dari total - angsuran): `hitung` memakai hasil hitungan, `excel` memakai sisa yang
+   diketik dan mencatat selisihnya sebagai penyesuaian. Yang tanpa saran harus Anda isi sendiri.
+   `tumpang-tindih` (kontrak lama masih bersisa padahal ada yang baru; tanpa saran): `tetap-ditagih` memindah sisanya ke
+   Tanggungan, `beda-orang` membuat anggota terpisah dan pinjamannya tetap berjalan, `tutup-lama` menganggapnya lunas,
+   `lewati-lama` tidak mengimpornya. `alamat-beda` / `nama-mirip`: `gabung`, `pisah`, atau sebagian saja, mis.
+   `gabung:101+150` (hanya kontrak itu yang menjadi satu orang; beberapa kelompok dipisah koma: `gabung:101+150,102+160`).
 3. Jalankan ulang dry-run dengan `--keputusan tinjauan.csv` sampai laporan menyatakan "Siap di-commit".
 4. `impor-piutang "piutang bulanan.xlsx" --commit --keputusan tinjauan.csv`: backup otomatis dibuat
    dulu (SQLite; di PostgreSQL buat dengan `pg_dump` lalu tambah `--sudah-backup`), lalu semua masuk dalam **satu
    transaksi**. Bila masih ada item belum diputuskan atau ada kesalahan, tidak ada data yang masuk. Mengulang perintah
-   aman: kontrak yang sudah masuk (dikenali dari nomor kontrak lama) dilewati.
+   aman: kontrak yang sudah masuk (dikenali dari nomor kontrak) dilewati.
 
-Catatan: nomor di kolom A adalah **nomor kontrak**, disimpan di pinjaman sebagai "Nomor Kontrak Lama" dan bisa dicari di
-kasir/admin. Anggota baru diberi ID `IMP-0001`, dst., telepon kosong. Denda (kolom Y) tidak diimpor, hanya dilaporkan.
+Catatan: nomor di kolom A adalah **nomor kontrak**, disimpan di pinjaman dan bisa dicari di
+kasir/admin. Pinjaman bulanan baru mendapat nomor berikutnya otomatis (mulai 1434); nomor melekat pada pinjaman, bukan
+anggota. Mulai nomor 1306 kolom nama dan alamat di Excel tertukar dan dibalik otomatis; bila masih ada nama yang sama
+dengan nama desa, commit ditolak. Anggota baru diberi ID `IMP-0001`, dst., telepon kosong. Denda (kolom Y) tidak diimpor, hanya dilaporkan.
+Baris nomor 0 (tutup tahun) masuk ke **Tanggungan**, bukan pinjaman.
 Simpanan tidak dibuat. Status pinjaman dihitung aturan aplikasi seperti biasa (total dibayar dibanding angsuran jatuh
 tempo): pinjaman yang masih bersisa lewat jatuh tempo akan berstatus telat walau riwayat bayarnya tanpa tanggal.
 

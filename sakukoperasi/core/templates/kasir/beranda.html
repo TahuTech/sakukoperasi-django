@@ -8,7 +8,7 @@
     <form class="kartu cari" action="{% url 'kasir:beranda' %}" method="get" role="search">
       <label for="q">Cari anggota</label>
       <div>
-        <input id="q" name="q" type="search" value="{{ query }}" placeholder="Nama atau ID" autocomplete="off"
+        <input id="q" name="q" type="search" value="{{ query }}" placeholder="Nama, ID, atau nomor kontrak" autocomplete="off"
                data-cari="{% url 'kasir:cari' %}" {% if not member %}autofocus{% endif %}>
         <button class="tombol utama">Cari</button>
       </div>
@@ -57,7 +57,7 @@
             <p class="angka">{{ loan_total|rupiah }}</p>
             {% for loan in loans %}
             <p {% if loan.is_late %}class="merah"{% endif %}>
-              {{ loan.get_loan_type_display }} {{ loan.number_label }}{% if loan.legacy_contract_no %} (kontrak lama {{ loan.legacy_contract_no }}){% endif %}: {{ loan.remaining|rupiah }}
+              {{ loan.full_label }}: {{ loan.remaining|rupiah }}
               {% if loan.next_due %}<br>Jatuh tempo {{ loan.next_due|date:"j M Y" }}{% endif %}
               {% if loan.arrears %}<br>Tunggakan angsuran {{ loan.arrears|rupiah }}{% endif %}
             </p>
