@@ -2,10 +2,12 @@ import re
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.contrib.staticfiles import finders
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -26,6 +28,7 @@ from .models import (
     SavingsDueRate,
     SavingsProduct,
     SavingsTransaction,
+    next_contract_no,
 )
 
 
@@ -444,6 +447,61 @@ class LoanFormTests(KasirTestCase):
         response, token = self.review('pinjaman', self.data())
         self.assertIsNone(token)
         self.assertContains(response, 'Anggota nonaktif')
+
+
+class ContractNumberTests(KasirTestCase):
+    def imported(self, number, member=None):
+        """Pinjaman lunas hasil impor (tanpa tarif)."""
+        member = member or Member.objects.create(id_member=f'IMP-{number}', name=f'Impor {number}', address='x')
+        loan = Loan.objects.create(
+            member=member, loan_number=member.id_month, legacy_contract_no=number, loan_date=self.today,
+            loan_amount=1000, installment_amount=1000, installment_duration=1,
+        )
+        LoanPayment.objects.create(loan=loan, amount=1000)
+        return loan
+
+    def test_new_monthly_loans_continue_the_excel_numbers(self):
+        self.assertEqual(self.make_loan().legacy_contract_no, '1434')  # walau data Excel belum diimpor
+        self.imported('1500A')
+        self.imported('1499-2')
+        self.assertEqual(next_contract_no(), '1501')
+
+    def test_number_belongs_to_the_loan_not_the_member(self):
+        first = self.make_loan()
+        LoanPayment.objects.create(loan=first, amount=first.remaining)
+        second = self.make_loan()
+        self.assertEqual((first.legacy_contract_no, second.legacy_contract_no), ('1434', '1435'))
+        second.notes = 'diubah'
+        second.save()
+        self.assertEqual(second.legacy_contract_no, '1435')
+
+    def test_weekly_loans_keep_using_id_week(self):
+        rule = LoanRule.objects.create(loan_type='weekly', max_loan_amount=500_000, max_installments=10, interest_rate=0)
+        rate = LoanRateTable.objects.create(
+            loan_rule=rule, loan_amount=500_000, installment_count=10, installment_amount=50_000)
+        loan = Loan.objects.create(member=self.member, loan_rate_table=rate, loan_date=self.today)
+        self.assertEqual((loan.legacy_contract_no, loan.loan_number), ('', self.member.id_week))
+        self.assertNotIn('Kontrak', loan.full_label)
+
+    def test_number_taken_by_another_cashier_is_replaced(self):
+        self.imported('1434')
+        with mock.patch('core.models.next_contract_no', side_effect=['1434', '1435']):
+            self.assertEqual(self.make_loan().legacy_contract_no, '1435')
+
+    def test_collateral_is_still_required(self):
+        with self.assertRaises(ValidationError) as ctx:
+            Loan.objects.create(member=self.member, loan_rate_table=self.rate, loan_date=self.today)
+        self.assertIn('jaminan', ctx.exception.message_dict)
+
+    def test_shown_and_searchable_in_kasir(self):
+        response = self.submit('pinjaman', {'rate': self.rate.pk, 'jaminan': self.jaminan.pk})
+        self.assertContains(response, 'Nomor kontrak 1434.')
+        self.assertContains(response, 'Kontrak 1434')
+        self.assertContains(self.client.get(self.url('angsuran')), 'Kontrak 1434')
+        result = self.client.get(reverse('kasir:cari'), {'q': '1434'})
+        self.assertContains(result, 'Budi Santoso')
+        self.assertContains(result, '<strong>Kontrak 1434</strong>', html=True)
+        self.assertNotContains(self.client.get(reverse('kasir:cari'), {'q': 'Budi'}), 'Kontrak 1434')
 
 
 class FooterTests(KasirTestCase):

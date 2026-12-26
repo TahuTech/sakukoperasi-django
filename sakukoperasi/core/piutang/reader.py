@@ -11,8 +11,12 @@ from .dates import Comment, parse_comment, parse_date_text
 COL_NO, COL_DATE, COL_ADDRESS, COL_NAME, COL_TENOR, COL_PRINCIPAL = 1, 2, 3, 4, 5, 6
 COL_TOTAL, COL_FIRST_PAYMENT, COL_LAST_PAYMENT = 8, 9, 20
 COL_COLLATERAL, COL_BRAND, COL_YEAR, COL_FINE, COL_NOTE = 22, 23, 24, 25, 26
+COL_REMAINING = 21
 LAST_COLUMN = 26
 SHEET = 'Sekarang (2)'
+# Mulai kontrak ini sampai akhir sheet, kolom C berisi NAMA dan D berisi ALAMAT (kebalikan header).
+# Bila kolom di Excel kelak dibetulkan, pengaman "nama = desa" di plan.py menolak commit.
+SWAPPED_FROM_KEY = '1306'
 
 
 class SheetError(Exception):
@@ -49,6 +53,23 @@ class Row:
     fine: Decimal | None = None
     note: str = ''
     total_cached_missing: bool = False
+    remaining: Decimal | None = None  # kolom "sisa pembayaran" apa adanya
+    remaining_formula: str = ''  # rumusnya; hanya diisi bila sisanya berbeda dari hitungan
+
+    @property
+    def paid(self):
+        return sum((cell.amount for cell in self.payments), Decimal('0'))
+
+    @property
+    def calculated(self):
+        """Total - jumlah angsuran menurut Excel (negatif = lebih bayar); None bila total kosong."""
+        return None if self.total is None else self.total - self.paid
+
+    @property
+    def remaining_differs(self):
+        if self.remaining is None or self.calculated is None or abs(self.remaining - self.calculated) <= 1:
+            return False
+        return not (self.calculated < 0 and self.remaining == 0)  # lebih bayar dengan sisa 0: wajar
 
 
 @dataclass
@@ -63,6 +84,7 @@ class Sheet:
     rows: list
     skipped: list
     blank_rows: int
+    swapped_from_row: int | None = None
 
 
 def normalize_key(value):
@@ -98,6 +120,15 @@ def split_name(raw):
     return name, refs, '; '.join(notes)
 
 
+def _read_formulas(path, sheet, rows):
+    import openpyxl
+
+    ws = openpyxl.load_workbook(path)[sheet]
+    for row in rows:
+        value = ws.cell(row.excel_row, COL_REMAINING).value
+        row.remaining_formula = value if isinstance(value, str) and value.startswith('=') else ''
+
+
 def read_sheet(path, sheet=SHEET):
     import openpyxl
 
@@ -111,7 +142,7 @@ def read_sheet(path, sheet=SHEET):
     if 'no' not in _text(ws.cell(1, COL_NO).value).lower() or _text(ws.cell(1, COL_FIRST_PAYMENT).value).lower() != 'p1':
         raise SheetError('Baris 1 bukan header yang dikenal (kolom A "no anggota", kolom I "p1").')
 
-    rows, skipped, blank = [], [], 0
+    rows, skipped, blank, swapped_from = [], [], 0, None
     for number in range(2, ws.max_row + 1):
         cells = [ws.cell(number, column).value for column in range(1, LAST_COLUMN + 1)]
         if all(value is None or _text(value) == '' for value in cells):
@@ -121,8 +152,15 @@ def read_sheet(path, sheet=SHEET):
             summary = ' | '.join(_text(v) for v in cells if v is not None and _text(v))[:80]
             skipped.append(Skipped(number, 'Tanpa nomor kontrak (mungkin baris total)', summary))
             continue
+        if swapped_from is None and normalize_key(cells[COL_NO - 1]) == SWAPPED_FROM_KEY:
+            swapped_from = number
+        if swapped_from:
+            cells[COL_ADDRESS - 1], cells[COL_NAME - 1] = cells[COL_NAME - 1], cells[COL_ADDRESS - 1]
         rows.append(_read_row(ws, number, cells))
-    return Sheet(rows, skipped, blank)
+    differing = [row for row in rows if row.remaining_differs]
+    if differing:
+        _read_formulas(path, sheet, differing)
+    return Sheet(rows, skipped, blank, swapped_from)
 
 
 def _read_row(ws, number, cells):
@@ -161,5 +199,5 @@ def _read_row(ws, number, cells):
         principal=principal, total=total, payments=payments,
         collateral=_text(cells[COL_COLLATERAL - 1]), collateral_detail=' '.join(part for part in (brand, year) if part),
         fine=_decimal(cells[COL_FINE - 1]), note=_text(cells[COL_NOTE - 1]),
-        total_cached_missing=cells[COL_TOTAL - 1] is None,
+        total_cached_missing=cells[COL_TOTAL - 1] is None, remaining=_decimal(cells[COL_REMAINING - 1]),
     )

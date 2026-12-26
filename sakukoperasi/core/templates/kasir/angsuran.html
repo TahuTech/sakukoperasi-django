@@ -14,7 +14,7 @@
         <input type="radio" name="loan" value="{{ loan.pk }}" {% if form.selected_loan_id == loan.pk|stringformat:"d" %}checked{% endif %}
                data-angsuran="{{ loan.default_payment|stringformat:'.2f' }}" data-sisa="{{ loan.remaining|stringformat:'.2f' }}">
         <span>
-          <strong>{{ loan.get_loan_type_display }} {{ loan.number_label }}</strong>
+          <strong>{{ loan.full_label }}</strong>
           <small>Angsuran {{ loan.installment_amount|rupiah }} · Sisa {{ loan.remaining|rupiah }}{% if loan.next_due %} · Jatuh tempo {{ loan.next_due|date:"j M Y" }}{% endif %}</small>
           {% if loan.arrears %}<small class="merah">Tunggakan angsuran {{ loan.arrears|rupiah }}</small>{% endif %}
           {% if perms.member.view_loanpenalty %}

@@ -1,4 +1,5 @@
 import calendar
+import re
 from datetime import timedelta
 from decimal import Decimal
 
@@ -254,6 +255,20 @@ class Jaminan(models.Model):
         verbose_name_plural = 'Jaminan'
 
 
+LAST_EXCEL_CONTRACT = 1433  # nomor kontrak bulanan terakhir di Excel; aplikasi melanjutkan dari sini
+
+
+def next_contract_no():
+    """Nomor kontrak bulanan terbesar + 1. Akhiran seperti "1237A" atau "1051-2" dihitung sebagai 1237 / 1051."""
+    used = (
+        Loan.objects.filter(loan_type=LoanRule.LoanType.MONTHLY)
+        .exclude(legacy_contract_no='')
+        .values_list('legacy_contract_no', flat=True)
+    )
+    numbers = [int(match.group()) for match in (re.match(r'\d+', number) for number in used) if match]
+    return str(max(numbers + [LAST_EXCEL_CONTRACT]) + 1)
+
+
 class LoanQuerySet(models.QuerySet):
     def with_totals(self):
         """Anotasi total pembayaran & denda belum dibayar (subquery, aman dari duplikasi join)."""
@@ -328,14 +343,14 @@ class Loan(models.Model):
         related_name='loans',
         verbose_name='Tarif Pinjaman',
     )
-    # Nomor kontrak di Excel lama. Hanya diisi oleh impor (tidak bisa diubah lewat admin/API);
-    # pinjaman dengan nomor ini tidak diwajibkan memakai jaminan.
+    # Nomor kontrak melekat pada pinjaman, bukan anggota. Dari Excel untuk pinjaman hasil impor; pinjaman
+    # bulanan baru mendapat nomor berikutnya otomatis (`next_contract_no`). Mingguan memakai id_week.
     legacy_contract_no = models.CharField(
         max_length=20,
         blank=True,
         editable=False,
         db_index=True,
-        verbose_name='Nomor Kontrak Lama',
+        verbose_name='Nomor Kontrak',
     )
     notes = models.TextField(blank=True, verbose_name='Catatan')
     jaminan = models.ForeignKey(
@@ -417,7 +432,7 @@ class Loan(models.Model):
                 fields=['legacy_contract_no'],
                 condition=~Q(legacy_contract_no=''),
                 name='unique_legacy_contract_no',
-                violation_error_message='Nomor kontrak lama sudah dipakai pinjaman lain.',
+                violation_error_message='Nomor kontrak sudah dipakai pinjaman lain.',
             ),
         ]
 
@@ -434,6 +449,14 @@ class Loan(models.Model):
         if not self.loan_number:
             return '-'
         return self.loan_number if self.sequence <= 1 else f"{self.loan_number} (ke-{self.sequence})"
+
+    @property
+    def full_label(self):
+        """Untuk kasir: jenis, nomor, dan nomor kontrak (hanya bulanan)."""
+        label = f'{self.get_loan_type_display()} {self.number_label}'
+        if self.loan_type == self.LoanType.MONTHLY and self.legacy_contract_no:
+            label += f' · Kontrak {self.legacy_contract_no}'
+        return label
 
     # --- Ringkasan keuangan ---
 
@@ -513,7 +536,7 @@ class Loan(models.Model):
                 raise ValidationError('Anggota dan tarif pinjaman tidak dapat diubah setelah pinjaman dibuat.')
 
         errors = {}
-        imported = bool(self.legacy_contract_no)
+        imported = bool(self.legacy_contract_no) and not self.loan_rate_table_id
         if adding and not self.loan_rate_table_id and not imported:
             errors['loan_rate_table'] = 'Tarif pinjaman wajib dipilih.'
         if self.loan_type == self.LoanType.MONTHLY and not self.jaminan_id and not imported:
@@ -561,10 +584,15 @@ class Loan(models.Model):
                 or 0
             )
             self.sequence = last_sequence + 1
+            if self.loan_type == self.LoanType.MONTHLY:
+                self.legacy_contract_no = next_contract_no()
             return True
 
         def do_save():
-            self.full_clean()
+            # Nomor kontrak buatan sendiri dijaga constraint DB saja: bila kasir lain mendahului,
+            # IntegrityError memicu nomor baru. full_clean() akan menolaknya tanpa mencoba lagi.
+            generated = adding and self.loan_rate_table_id
+            self.full_clean(exclude={'legacy_contract_no'} if generated else None)
             super(Loan, self).save(*args, **kwargs)
 
         save_with_generated_ids(generate_ids, do_save)

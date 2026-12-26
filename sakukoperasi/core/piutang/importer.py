@@ -24,6 +24,14 @@ class ImportBlocked(Exception):
         super().__init__(f'{len(items)} item tinjauan belum diputuskan atau tidak valid.')
 
 
+class ImportRejected(Exception):
+    """Berkas terbaca salah (mis. kolom tertukar); keputusan tinjauan tidak bisa melewatinya."""
+
+    def __init__(self, blockers):
+        self.blockers = blockers
+        super().__init__(f'{len(blockers)} nama anggota sama dengan nama desa; kolom nama/alamat mungkin tertukar.')
+
+
 class _Rollback(Exception):
     pass
 
@@ -51,8 +59,10 @@ def load_decisions(path):
 
 
 def existing_keys():
+    # Hanya hasil impor (tanpa tarif). Nomor yang sudah dipakai pinjaman dari kasir bukan "sudah diimpor":
+    # penulisannya ditolak aturan nomor unik, bukan dilewati diam-diam.
     return dict(
-        Loan.objects.exclude(legacy_contract_no='').values_list('legacy_contract_no', 'member_id')
+        Loan.objects.filter(loan_rate_table__isnull=True).exclude(legacy_contract_no='').values_list('legacy_contract_no', 'member_id')
     )
 
 
@@ -133,6 +143,8 @@ def run(path, commit, decisions=None, accept_suggestions=False, backup=None):
     hasil nyata (termasuk penolakan dari aturan model). Commit: backup dulu, lalu satu transaksi.
     """
     plan = make_plan(path, decisions, accept_suggestions)
+    if commit and plan.blockers:
+        raise ImportRejected(plan.blockers)
     if commit and plan.unresolved:
         raise ImportBlocked(plan.unresolved)
     if commit and backup:

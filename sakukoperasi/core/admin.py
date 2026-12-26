@@ -183,7 +183,8 @@ class LoanAdmin(admin.ModelAdmin):
         }),
         ('Informasi Pinjaman', {
             'fields': ('loan_number', 'sequence', 'loan_type', 'legacy_contract_no', 'loan_date', 'status', 'notes'),
-            'description': 'Nomor pinjaman otomatis: ID Mingguan anggota (mingguan) atau ID Bulanan anggota (bulanan).',
+            'description': 'Nomor pinjaman otomatis: ID Mingguan anggota (mingguan) atau ID Bulanan anggota (bulanan). '
+                           'Nomor kontrak pinjaman bulanan juga otomatis, berbeda untuk tiap pinjaman.',
         }),
         ('Nilai Dari Tarif', {
             'fields': (

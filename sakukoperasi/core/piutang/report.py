@@ -9,7 +9,7 @@ REVIEW_COLUMNS = ['kunci', 'kode', 'baris_excel', 'no_kontrak', 'nama', 'masalah
                   'pilihan', 'saran', 'keputusan']
 LOAN_COLUMNS = ['no_kontrak', 'baris_excel', 'nama', 'tanggal_pinjam', 'tenor', 'pinjaman', 'total_tagihan',
                 'angsuran', 'dibayar', 'sisa', 'status', 'saldo_awal_tanpa_tanggal', 'pembayaran_bertanggal',
-                'kelebihan_dipotong', 'pembulatan_ditambahkan', 'ditutup_saat_impor', 'dilewati']
+                'kelebihan_dipotong', 'pembulatan_ditambahkan', 'ditutup_saat_impor', 'penyesuaian_sisa', 'sisa_hitung_excel', 'sisa_kolom_excel', 'dilewati']
 
 
 def write_review_csv(plan, path):
@@ -34,8 +34,18 @@ def write_loans_csv(plan, path):
             writer.writerow([
                 loan.row.raw_no, loan.row.excel_row, loan.row.name, loan.loan_date, loan.tenor, loan.principal,
                 loan.total_due, loan.installment, loan.paid, loan.final_remaining if loan.final_status else loan.remaining,
-                loan.final_status, opening, dated, loan.excess, loan.dust, loan.closed_amount, loan.skip_reason,
+                loan.final_status, opening, dated, loan.excess, loan.dust, loan.closed_amount,
+                loan.adjusted, loan.row.calculated, loan.row.remaining, loan.skip_reason,
             ])
+
+
+def excel_check(plan):
+    """Angka mentah Excel untuk dicocokkan, sebelum keputusan tinjauan apa pun diterapkan."""
+    open_rows = [loan.row.calculated for loan in plan.loans if loan.row.calculated and loan.row.calculated > 0]
+    return [
+        f'Baris kontrak terbaca: {plan.rows_read}',
+        f'Total - angsuran yang masih positif: {_money(sum(open_rows, ZERO))} dari {len(open_rows)} pinjaman',
+    ]
 
 
 def summary(plan, counts, committed, backup_path=''):
@@ -43,6 +53,11 @@ def summary(plan, counts, committed, backup_path=''):
     lines = ['LAPORAN IMPOR PIUTANG BULANAN', f'Mode: {"COMMIT (data masuk)" if committed else "DRY-RUN (tidak ada yang disimpan)"}']
     if backup_path:
         lines.append(f'Backup sebelum commit: {backup_path}')
+    lines += ['', '== Cocokkan dengan Excel (sebelum keputusan tinjauan) =='] + excel_check(plan)
+    if plan.swapped_from_row:
+        lines.append(f'Kolom nama dan alamat ditukar mulai baris {plan.swapped_from_row} sampai akhir.')
+    if plan.blockers:
+        lines += ['', '== COMMIT DITOLAK: nama anggota sama dengan nama desa ==', *plan.blockers]
     skipped = [loan for loan in plan.loans if loan.skip_reason]
     existing = [loan for loan in plan.loans if loan.existing]
     lines += [
@@ -92,6 +107,7 @@ def summary(plan, counts, committed, backup_path=''):
     excess = [loan for loan in creatable if loan.excess > 0]
     dust = [loan for loan in creatable if loan.dust > 0]
     closed = [loan for loan in creatable if loan.closed_amount > 0]
+    adjusted = [loan for loan in creatable if loan.adjusted > 0]
     lines += [
         '', '== Penyesuaian ==',
         f'Dibayar melebihi tagihan di Excel (dipotong sampai lunas): {len(excess)} pinjaman, selisih '
@@ -100,6 +116,8 @@ def summary(plan, counts, committed, backup_path=''):
         f'pinjaman, {_money(sum((loan.dust for loan in dust), ZERO))}',
         f'Kontrak lama ditutup saat impor karena tumpang tindih: {len(closed)} pinjaman, '
         f'{_money(sum((loan.closed_amount for loan in closed), ZERO))}',
+        f'Disesuaikan ke sisa yang diketik di Excel: {len(adjusted)} pinjaman, '
+        f'{_money(sum((loan.adjusted for loan in adjusted), ZERO))}',
     ]
 
     blocking = [item for item in plan.items if item.needs_decision]
@@ -116,7 +134,8 @@ def summary(plan, counts, committed, backup_path=''):
         lines += ['', '== Baris tanpa nomor kontrak =='] + [f'baris {s.excel_row}: {s.reason}' for s in plan.skipped]
     lines.append('')
     lines.append(
-        'COMMIT DITOLAK sampai semua item "butuh keputusan" diisi di kolom keputusan (atau pakai --terima-saran).'
+        'COMMIT DITOLAK: kolom nama/alamat mungkin tertukar, lihat daftar di atas.' if plan.blockers else
+        'COMMIT DITOLAK sampai semua item "butuh keputusan" diisi di kolom keputusan (atau pakai --terima-saran; item tanpa saran tetap harus diputuskan sendiri).'
         if plan.unresolved else 'Siap di-commit.'
     )
     return '\n'.join(lines) + '\n'

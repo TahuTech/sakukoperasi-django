@@ -10,12 +10,18 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
+from itertools import combinations
+
+from openpyxl.utils import get_column_letter
+
+from .reader import COL_FIRST_PAYMENT
 
 MONTHLY_RATE = Decimal('2')  # persen per bulan, flat
 BIG_LOAN = Decimal('10000000')
 MAX_TENOR = 36
 SIMILAR_NAME = 0.86
 SAME_ADDRESS = 0.85
+RENEWAL_DAYS = 60  # pinjaman baru sedekat ini dengan pelunasan lama: kemungkinan besar orang yang sama
 ZERO = Decimal('0')
 OPENING_NOTE = 'Saldo awal hasil impor (riwayat tanpa tanggal)'
 
@@ -90,6 +96,8 @@ class LoanPlan:
     excess: Decimal = ZERO
     dust: Decimal = ZERO
     closed_amount: Decimal = ZERO
+    adjusted: Decimal = ZERO  # selisih yang ditutup karena keputusan memakai sisa di Excel
+    settled_on: date | None = None  # tanggal pelunasan, hanya bila tanggal bayar terakhir diketahui
     skip_reason: str = ''
     existing: bool = False
     has_opening_balance: bool = False
@@ -131,6 +139,8 @@ class Plan:
     skipped: list  # baris tanpa nomor kontrak (dari pembaca)
     blank_rows: int
     rows_read: int
+    blockers: list = field(default_factory=list)  # menolak commit; tidak bisa dilewati dengan keputusan
+    swapped_from_row: int | None = None
 
     def creatable_loans(self):
         return [loan for member in self.members for loan in member.loans]
@@ -166,13 +176,24 @@ def build_plan(sheet, existing_keys, decisions, today, accept_suggestions=False)
     for loan in loans:
         if not loan.skip_reason:
             _plan_payments(loan, items, today)
+            _check_remaining(loan, items)
     active = [loan for loan in loans if not loan.skip_reason]
     groups = _group(active, items)
     members = _assemble(groups, items, existing_keys)
     return Plan(
         members=members, loans=loans, items=items.all, unresolved=items.unresolved(), skipped=sheet.skipped,
-        blank_rows=sheet.blank_rows, rows_read=len(sheet.rows),
+        blank_rows=sheet.blank_rows, rows_read=len(sheet.rows), blockers=_village_names(sheet.rows),
+        swapped_from_row=sheet.swapped_from_row,
     )
+
+
+def _village_names(rows):
+    """Nama anggota yang sama dengan alamat: tanda kolom nama dan alamat masih tertukar."""
+    addresses = {row.address_norm.replace(' ', '') for row in rows} - {''}
+    return [
+        f'Baris {row.excel_row} (kontrak {row.raw_no}): nama "{row.name}" sama dengan nama desa di kolom alamat.'
+        for row in rows if row.name_norm.replace(' ', '') in addresses
+    ]
 
 
 # --- 1. baris → pinjaman ---------------------------------------------------------------------------------
@@ -307,6 +328,8 @@ def _plan_payments(loan, items, today):
     sequence = ([PaymentPlan(loan.loan_date, undated, OPENING_NOTE, undated=True)] if undated else [])
     sequence += sorted(dated, key=lambda p: p.date)
     loan.has_opening_balance = bool(undated)
+    if dated and pay_date and loan.excel_paid >= loan.total_excel:  # pay_date: milik angsuran terakhir
+        loan.settled_on = max(p.date for p in dated)
 
     room = loan.total_due
     for payment in sequence:
@@ -323,7 +346,74 @@ def _plan_payments(loan, items, today):
         loan.payments[-1].note += f' (+{_money(loan.dust)} pembulatan angsuran)'
 
 
+def _check_remaining(loan, items):
+    """Kolom "sisa pembayaran" yang tidak sama dengan total - jumlah angsuran."""
+    row = loan.row
+    if not row.remaining_differs:
+        return
+    issue = (f'Sisa di Excel {_money(row.remaining)}, padahal total {_money(row.total)} - angsuran '
+             f'{_money(row.paid)} = {_money(row.calculated)}.')
+    if row.remaining_formula:
+        used = set(re.findall(r'[A-Z]+', row.remaining_formula.upper()))
+        missed = [f'p{cell.column}' for cell in row.payments
+                  if get_column_letter(COL_FIRST_PAYMENT + cell.column - 1) not in used]
+        issue += ' Rumus Excel melewatkan ' + ', '.join(missed) + '.' if missed else ' Rumus Excel tidak cocok.'
+    else:
+        issue += ' Sisa diketik manual.'
+    # Angka yang diketik manual tidak ditebak (tanpa saran). Sisa Excel yang lebih besar dari hitungan
+    # tidak bisa dipakai: itu berarti membuang angsuran yang tercatat.
+    lower = row.remaining < loan.remaining
+    choice = items.add('sisa-manual', f'sisa:{loan.key}', [row], row.name, issue,
+                       'hitung' if row.remaining_formula else '', True, r'hitung|excel' if lower else r'hitung')
+    if choice == 'excel':
+        loan.adjusted = loan.remaining - max(row.remaining, ZERO)
+        loan.payments.append(PaymentPlan(
+            max((p.date for p in loan.payments), default=loan.loan_date), loan.adjusted,
+            'Penyesuaian saat impor: mengikuti sisa yang diketik di Excel (bukan uang masuk)', closing=True,
+        ))
+
+
 # --- 3. anggota ------------------------------------------------------------------------------------------
+
+def _similar_name(a, b):
+    return abs(len(a) - len(b)) <= 3 and difflib.SequenceMatcher(None, a, b).ratio() >= SIMILAR_NAME
+
+
+def _suggest_renewals(loans, groups, items):
+    """
+    Nama sama/mirip yang pinjaman barunya mulai berdekatan dengan pelunasan pinjaman lama: disarankan gabung
+    walaupun alamatnya berbeda. Mengembalikan pasangan yang diputuskan "pisah" agar tidak ditanyakan lagi.
+    """
+    refused = []
+    ordered = sorted(loans, key=lambda loan: (loan.loan_date, loan.row.excel_row))
+    for i, old in enumerate(ordered):
+        if not old.settled_on:
+            continue
+        for new in ordered[i + 1:]:
+            days = (new.loan_date - old.settled_on).days
+            a, b = old.row, new.row
+            if abs(days) > RENEWAL_DAYS or not (a.name_norm == b.name_norm or _similar_name(a.name_norm, b.name_norm)):
+                continue
+            roots = {groups.find(a.excel_row), groups.find(b.excel_row)}
+            if len(roots) == 1 or _is_refused(roots, refused, groups):
+                continue
+            choice = items.add(
+                'pinjaman-lanjutan', f'lanjutan:{old.key}~{new.key}', [a, b], a.name,
+                f'"{a.name}" ({a.address or "-"}) melunasi kontrak {old.key} pada {old.settled_on:%d/%m/%Y}; '
+                f'"{b.name}" ({b.address or "-"}) meminjam kontrak {new.key} pada {new.loan_date:%d/%m/%Y} '
+                f'(selisih {abs(days)} hari). Kemungkinan orang yang sama.',
+                'gabung', True, r'gabung|pisah',
+            )
+            if choice == 'gabung':
+                groups.union(a.excel_row, b.excel_row)
+            else:
+                refused.append((a.excel_row, b.excel_row))
+    return refused
+
+
+def _is_refused(roots, refused, groups):
+    return any({groups.find(a), groups.find(b)} == roots for a, b in refused)
+
 
 def _group(loans, items):
     rows = {loan.row.excel_row: loan for loan in loans}
@@ -368,10 +458,12 @@ def _group(loans, items):
         if choice == 'gabung':
             groups.union(*pair)
 
+    refused = _suggest_renewals(loans, groups, items)
+
     # Nama sama tetapi alamat berbeda: bisa orang berbeda (mis. nama desa) atau orang yang pindah.
     for name, same in by_name.items():
         roots = {groups.find(loan.row.excel_row) for loan in same}
-        if len(roots) < 2:
+        if len(roots) < 2 or all(_is_refused(set(pair), refused, groups) for pair in combinations(roots, 2)):
             continue
         addresses = sorted({loan.row.address for loan in same})
         choice = items.add(
@@ -388,10 +480,11 @@ def _group(loans, items):
     names = sorted(by_name)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            if abs(len(a) - len(b)) > 3 or difflib.SequenceMatcher(None, a, b).ratio() < SIMILAR_NAME:
+            if not _similar_name(a, b):
                 continue
             roots_a = {groups.find(loan.row.excel_row) for loan in by_name[a]}
-            if roots_a & {groups.find(loan.row.excel_row) for loan in by_name[b]}:
+            roots_b = {groups.find(loan.row.excel_row) for loan in by_name[b]}
+            if roots_a & roots_b or all(_is_refused({x, y}, refused, groups) for x in roots_a for y in roots_b):
                 continue
             both = by_name[a] + by_name[b]
             choice = items.add(

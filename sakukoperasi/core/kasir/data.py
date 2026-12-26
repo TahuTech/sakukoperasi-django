@@ -22,9 +22,15 @@ def search_members(query):
     match = Q(name__icontains=query) | Q(id_member__icontains=query)
     if query.isdigit():
         match |= Q(id_week=query.zfill(3)) | Q(id_month=query.zfill(4))
-    # Nomor kontrak di Excel lama ("1237 A" sama dengan "1237A").
-    match |= Q(loans__legacy_contract_no=''.join(query.split()).upper())
-    return list(Member.objects.filter(match).distinct().order_by('-is_active', 'name', 'id_member')[:SEARCH_LIMIT])
+    # Nomor kontrak, termasuk pinjaman yang sudah lunas ("1237 A" sama dengan "1237A").
+    contract = ''.join(query.split()).upper()
+    match |= Q(loans__legacy_contract_no=contract)
+    members = list(Member.objects.filter(match).distinct().order_by('-is_active', 'name', 'id_member')[:SEARCH_LIMIT])
+    # ID bulanan dan nomor kontrak sama-sama 4 digit: tandai siapa yang cocok karena nomor kontraknya.
+    owners = set(Loan.objects.filter(legacy_contract_no=contract).values_list('member_id', flat=True))
+    for member in members:
+        member.matched_contract = contract if member.pk in owners else ''
+    return members
 
 
 def open_loans(member, today=None):
