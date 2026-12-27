@@ -7,13 +7,14 @@
   <link rel="icon" href="{% static 'kasir/ikon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'kasir/kasir.css' %}">
   <script src="{% static 'kasir/kasir.js' %}" defer></script>
+  {% block kepala_html %}{% endblock %}
 </head>
 <body>
   {% block header %}
   <header class="kepala">
     <a class="merek" href="{% url 'kasir:beranda' %}"><span class="logo">SK</span><span>SakuKoperasi</span></a>
     <nav>
-      <a href="{% url 'kasir:beranda' %}" aria-current="page">Beranda</a>
+      <a href="{% url 'kasir:beranda' %}"{% block beranda_aktif %} aria-current="page"{% endblock %}>Beranda</a>
       {% for label, url in menu %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
     </nav>
     <div class="petugas">

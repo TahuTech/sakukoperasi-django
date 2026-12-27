@@ -33,6 +33,19 @@ def search_members(query):
     return members
 
 
+def assess(loan, today):
+    """
+    Jatuh tempo terlama yang belum dibayar (`next_due`) dan tunggakan angsuran satu pinjaman.
+    Dipakai halaman anggota dan daftar tunggakan; `loan` sebaiknya dari `with_totals()`.
+    """
+    # Angsuran yang sudah tertutup pembayaran; jatuh tempo berikutnya adalah periode sesudahnya.
+    covered = int(loan.total_paid // loan.installment_amount) if loan.installment_amount else 0
+    dates = list(loan.due_dates())
+    loan.next_due = dates[covered] if loan.remaining and covered < len(dates) else None
+    loan.arrears = max(loan.installment_amount * loan.periods_due(today) - loan.total_paid, ZERO)
+    return loan
+
+
 def open_loans(member, today=None):
     """Pinjaman belum lunas beserta jatuh tempo, tunggakan angsuran, dan denda belum dibayar."""
     today = today or timezone.localdate()
@@ -43,11 +56,7 @@ def open_loans(member, today=None):
         .order_by('loan_type')
     )
     for loan in loans:
-        # Angsuran yang sudah tertutup pembayaran; jatuh tempo berikutnya adalah periode sesudahnya.
-        covered = int(loan.total_paid // loan.installment_amount) if loan.installment_amount else 0
-        dates = list(loan.due_dates())
-        loan.next_due = dates[covered] if loan.remaining and covered < len(dates) else None
-        loan.arrears = max(loan.installment_amount * loan.periods_due(today) - loan.total_paid, ZERO)
+        assess(loan, today)
         # Status tersimpan diperbarui harian; dihitung ulang (tanpa disimpan) agar tampilan selalu benar.
         loan.is_late = loan.compute_status(today) == Loan.LoanStatus.TELAT
         loan.default_payment = min(loan.installment_amount, loan.remaining)

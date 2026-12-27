@@ -151,3 +151,51 @@ input.nominal { font-size: 1.75rem; font-weight: 700; min-height: 64px; }
     background: #fff; border-top: 1px solid var(--garis); border-radius: 0 0 var(--sudut) var(--sudut);
   }
 }
+
+/* Daftar tunggakan: tabel di layar lebar, kartu di HP, dan tabel ringkas di kertas. */
+.tunggakan { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.tunggakan .kembali { justify-self: start; }
+.tunggakan .identitas { align-items: center; }
+.tab { display: flex; flex-wrap: wrap; gap: 8px; }
+.tab a {
+  display: flex; align-items: center; min-height: 48px; padding: 0 16px; border: 1px solid var(--garis);
+  border-radius: 99px; background: #fff; color: var(--hijau); font-weight: 600; text-decoration: none;
+}
+.tab a[aria-current] { background: var(--hijau); border-color: var(--hijau); color: #fff; }
+.saring { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; }
+.saring label { margin-top: 0; }
+.ringkas { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.ringkas a { color: inherit; text-decoration: none; }
+.ringkas .angka { font-size: 1.125rem; }
+.tunggakan table { width: 100%; border-collapse: collapse; font-size: .9375rem; }
+.tunggakan th { text-align: left; vertical-align: bottom; font-size: .8125rem; color: var(--redup); padding: 6px 8px; }
+.tunggakan td { padding: 8px; border-top: 1px solid var(--garis); vertical-align: top; }
+.tunggakan .kanan { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tunggakan td .tombol { min-height: 44px; padding: 6px 16px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media screen and (max-width: 800px) {
+  .saring { grid-template-columns: minmax(0, 1fr); }
+  .ringkas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tunggakan table, .tunggakan tbody, .tunggakan tr, .tunggakan td { display: block; }
+  .tunggakan thead { display: none; }
+  .tunggakan tr { padding: 12px 0; border-top: 1px solid var(--garis); }
+  .tunggakan td { padding: 3px 0; border: 0; }
+  .tunggakan td[data-label] { display: flex; justify-content: space-between; gap: 12px; text-align: right; white-space: normal; }
+  .tunggakan td[data-label]::before { content: attr(data-label); color: var(--redup); text-align: left; }
+  .tunggakan td .tombol { width: 100%; min-height: 48px; margin-top: 6px; }
+}
+@media print {
+  body { display: block; background: #fff; font-size: 10pt; }
+  main { max-width: none; padding: 0; }
+  .kepala, .saku-footer, .pesan, .kembali, .tab, .saring, .tombol, .tak-cetak { display: none !important; }
+  .tunggakan { display: block; }
+  .tunggakan .kartu { border: 0; border-radius: 0; padding: 0; margin-top: 10pt; }
+  .tunggakan section h2 { color: #000; font-size: 11pt; break-after: avoid; }
+  .ringkas { display: flex; gap: 16pt; }
+  .ringkas .angka { font-size: 11pt; }
+  .tunggakan table { font-size: 9pt; }
+  .tunggakan th, .tunggakan td { padding: 3pt 5pt; border: 1px solid #999; color: #000 !important; }
+  .tunggakan tr { break-inside: avoid; }
+  .tunggakan small { font-size: 8pt; color: #000; }
+}
