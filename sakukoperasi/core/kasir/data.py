@@ -38,11 +38,8 @@ def assess(loan, today):
     Jatuh tempo terlama yang belum dibayar (`next_due`) dan tunggakan angsuran satu pinjaman.
     Dipakai halaman anggota dan daftar tunggakan; `loan` sebaiknya dari `with_totals()`.
     """
-    # Angsuran yang sudah tertutup pembayaran; jatuh tempo berikutnya adalah periode sesudahnya.
-    covered = int(loan.total_paid // loan.installment_amount) if loan.installment_amount else 0
-    dates = list(loan.due_dates())
-    loan.next_due = dates[covered] if loan.remaining and covered < len(dates) else None
-    loan.arrears = max(loan.installment_amount * loan.periods_due(today) - loan.total_paid, ZERO)
+    loan.next_due = loan.next_due_date()
+    loan.arrears = loan.arrears_on(today)
     return loan
 
 

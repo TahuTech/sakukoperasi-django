@@ -163,6 +163,15 @@ def _write_moved(member, loan_plan, created):
         created['tanggungan'] += 1
 
 
+def write_payments(loan, loan_plan, created):
+    for payment in loan_plan.payments:
+        LoanPayment(
+            loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note,
+            undated=payment.undated or payment.closing,
+        ).save()
+        created['payments'] += 1
+
+
 def _write_loan(member, loan_plan, created):
     row = loan_plan.row
     jaminan = None
@@ -177,7 +186,7 @@ def _write_loan(member, loan_plan, created):
         member=member, loan_type=Loan.LoanType.MONTHLY, loan_number=member.id_month,
         sequence=(last.sequence if last else 0) + 1, jaminan=jaminan, loan_date=loan_plan.loan_date,
         installment_amount=loan_plan.installment, installment_duration=loan_plan.tenor,
-        loan_amount=loan_plan.principal, admin_fee=Decimal('0'), disbursed_amount=loan_plan.principal,
+        total_due=loan_plan.total_due, loan_amount=loan_plan.principal, admin_fee=Decimal('0'), disbursed_amount=loan_plan.principal,
         legacy_contract_no=loan_plan.key, notes=loan_plan.notes,
     )
     try:
@@ -186,10 +195,7 @@ def _write_loan(member, loan_plan, created):
         raise ValidationError(f'Kontrak {loan_plan.key} (baris {row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
     _write_moved(member, loan_plan, created)
-    for payment in loan_plan.payments:
-        LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
-        created['payments'] += 1
-    loan.refresh_from_db()
+    write_payments(loan, loan_plan, created)
 
 
 def execute(plan, commit, backup, write, finish=None):

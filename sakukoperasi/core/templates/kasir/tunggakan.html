@@ -59,7 +59,7 @@
           <td data-label="Tunggakan" class="kanan merah"><strong>{{ row.arrears|rupiah }}</strong></td>
           {% if not group.is_savings %}<td data-label="Sisa pinjaman" class="kanan">{{ row.remaining|rupiah }}</td>{% endif %}
           <td data-label="{% if group.is_savings %}Belum dibayar sejak{% else %}Jatuh tempo terlama{% endif %}">{% if group.is_savings %}{{ row.oldest_due|date:"F Y" }}{% else %}{{ row.oldest_due|date:"j M Y" }}{% endif %}</td>
-          <td data-label="Bayar terakhir">{{ row.last_paid|date:"j M Y"|default:"Belum pernah" }}</td>
+          <td data-label="Bayar terakhir">{% if row.last_paid %}{{ row.last_paid|date:"j M Y" }}{% elif row.undated_only %}Tidak tercatat{% else %}Belum pernah{% endif %}</td>
           {% if not group.is_savings %}<td data-label="Denda belum dibayar" class="kanan">{% if row.penalties %}{{ row.penalties|rupiah }}{% else %}-{% endif %}</td>{% endif %}
           <td class="tak-cetak">
             {% if group.is_savings %}{% if can_deposit %}<a class="tombol" href="{% url 'kasir:setor' row.member.pk %}" aria-label="Setor simpanan {{ row.member.name }}">Setor</a>{% endif %}

@@ -46,7 +46,7 @@ def build_dashboard(user):
 
     if can('member.view_loan'):
         remaining = ExpressionWrapper(
-            F('installment_amount') * F('installment_duration') - F('annotated_total_paid'),
+            F('total_due') - F('annotated_total_paid'),
             output_field=DecimalField(max_digits=15, decimal_places=2),
         )
         loans = Loan.objects.with_totals().exclude(status=Loan.LoanStatus.LUNAS).aggregate(

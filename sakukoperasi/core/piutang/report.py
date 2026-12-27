@@ -9,7 +9,7 @@ REVIEW_COLUMNS = ['kunci', 'kode', 'baris_excel', 'no_kontrak', 'nama', 'masalah
                   'pilihan', 'saran', 'keputusan']
 LOAN_COLUMNS = ['no_kontrak', 'baris_excel', 'nama', 'tanggal_pinjam', 'tenor', 'pinjaman', 'total_tagihan',
                 'angsuran', 'dibayar', 'sisa', 'status', 'saldo_awal_tanpa_tanggal', 'pembayaran_bertanggal',
-                'kelebihan_dipotong', 'pembulatan_ditambahkan', 'ditutup_saat_impor', 'dipindah_ke_tanggungan', 'penyesuaian_sisa', 'sisa_hitung_excel', 'sisa_kolom_excel', 'dilewati']
+                'kelebihan_dipotong', 'ditutup_saat_impor', 'dipindah_ke_tanggungan', 'penyesuaian_sisa', 'sisa_hitung_excel', 'sisa_kolom_excel', 'dilewati']
 
 
 def write_review_csv(plan, path):
@@ -34,7 +34,7 @@ def write_loans_csv(plan, path):
             writer.writerow([
                 loan.row.raw_no, loan.row.excel_row, loan.row.name, loan.loan_date, loan.tenor, loan.principal,
                 loan.total_due, loan.installment, loan.paid, loan.final_remaining if loan.final_status else loan.remaining,
-                loan.final_status, opening, dated, loan.excess, loan.dust, loan.closed_amount,
+                loan.final_status, opening, dated, loan.excess, loan.closed_amount,
                 loan.moved_amount, loan.adjusted, loan.row.calculated, loan.row.remaining, loan.skip_reason,
             ])
 
@@ -141,14 +141,11 @@ def summary(plan, counts, committed, backup_path='', title='LAPORAN IMPOR PIUTAN
     ]
 
     excess = [loan for loan in creatable if loan.excess > 0]
-    dust = [loan for loan in creatable if loan.dust > 0]
     adjusted = [loan for loan in creatable if loan.adjusted > 0]
     lines += [
         '', '== Penyesuaian ==',
         f'Dibayar melebihi tagihan di Excel (dipotong sampai lunas): {len(excess)} pinjaman, selisih '
         f'{_money(sum((loan.excess for loan in excess), ZERO))}',
-        f'Lunas di Excel tetapi tersisa pembulatan angsuran (ditambahkan ke pembayaran terakhir): {len(dust)} '
-        f'pinjaman, {_money(sum((loan.dust for loan in dust), ZERO))}',
         f'Disesuaikan ke sisa yang diketik di Excel: {len(adjusted)} pinjaman, '
         f'{_money(sum((loan.adjusted for loan in adjusted), ZERO))}',
     ]

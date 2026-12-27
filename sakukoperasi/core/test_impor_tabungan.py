@@ -161,7 +161,7 @@ class SavingsImportTests(TestCase):
         member = Member.objects.create(id_member=code, name=name, address='Dusun Mawar')
         loan = Loan.objects.create(
             member=member, loan_number=member.id_month, legacy_contract_no=contract, loan_date=date(2025, 1, 1),
-            loan_amount=1000, installment_amount=1000, installment_duration=1)
+            loan_amount=1000, total_due=1000, installment_amount=1000, installment_duration=1)
         LoanPayment.objects.create(loan=loan, amount=1000)
         return member
 

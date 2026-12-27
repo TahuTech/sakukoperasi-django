@@ -1,7 +1,7 @@
 import calendar
 import re
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, models, transaction
@@ -55,6 +55,19 @@ def add_months(value, months):
     month = month_index % 12 + 1
     day = min(value.day, calendar.monthrange(year, month)[1])
     return value.replace(year=year, month=month, day=day)
+
+
+MONTHLY_INTEREST = Decimal('2')  # persen per bulan, flat
+
+
+def monthly_total(amount, months):
+    """Total tagihan pinjaman bulanan: pinjaman × (1 + tenor × 2%)."""
+    return Decimal(amount) * (100 + months * MONTHLY_INTEREST) / 100
+
+
+def monthly_installment(total, months):
+    """Angsuran bulanan dibulatkan ke atas ke Rp1.000; angsuran terakhir menyesuaikan sisanya."""
+    return (Decimal(total) / months / 1000).to_integral_value(rounding=ROUND_CEILING) * 1000
 
 
 def rupiah(amount):
@@ -394,6 +407,15 @@ class Loan(models.Model):
         verbose_name='Jumlah Dicairkan',
         help_text='Jumlah pinjaman dikurangi biaya admin.',
     )
+    # Disimpan, bukan angsuran × tenor: angsuran dibulatkan, totalnya tidak.
+    total_due = models.DecimalField(
+        max_digits=15,
+        decimal_places=2,
+        editable=False,
+        validators=[positive_amount_validator('Total tagihan')],
+        verbose_name='Total Tagihan',
+        help_text='Pokok + bunga. Angsuran terakhir menyesuaikan sisanya.',
+    )
     status = models.CharField(
         max_length=10,
         choices=LoanStatus.choices,
@@ -461,11 +483,6 @@ class Loan(models.Model):
     # --- Ringkasan keuangan ---
 
     @property
-    def total_due(self):
-        """Total yang harus dibayar (pokok + bunga) sesuai tabel tarif."""
-        return (self.installment_amount or 0) * (self.installment_duration or 0)
-
-    @property
     def total_paid(self):
         if not self.pk:
             return Decimal('0')
@@ -475,7 +492,8 @@ class Loan(models.Model):
 
     @property
     def remaining(self):
-        return max(self.total_due - self.total_paid, Decimal('0'))
+        # Kosong hanya di form pinjaman baru, sebelum tarif dipilih.
+        return max((self.total_due or Decimal('0')) - self.total_paid, Decimal('0'))
 
     @property
     def unpaid_penalties(self):
@@ -498,12 +516,41 @@ class Loan(models.Model):
     def periods_due(self, as_of):
         return sum(1 for due_date in self.due_dates() if due_date <= as_of)
 
+    def due_after(self, periods):
+        """Jumlah angsuran s.d. periode ke-n; tidak pernah melebihi total tagihan."""
+        if periods >= self.installment_duration:
+            return self.total_due
+        return min(self.installment_amount * periods, self.total_due)
+
+    def arrears_on(self, as_of):
+        """Angsuran yang sudah jatuh tempo tetapi belum dibayar."""
+        return max(self.due_after(self.periods_due(as_of)) - self.total_paid, Decimal('0'))
+
+    def next_due_date(self):
+        """Jatuh tempo terlama yang belum tertutup pembayaran; None bila sudah lunas."""
+        paid = self.total_paid
+        for period, due_date in enumerate(self.due_dates(), start=1):
+            if self.due_after(period) > paid:
+                return due_date
+        return None
+
+    @property
+    def installment_plan(self):
+        """Mis. "Rp 517.000 × 11 bulan, terakhir Rp 513.000"."""
+        unit = 'minggu' if self.loan_type == self.LoanType.WEEKLY else 'bulan'
+        full = min(int(self.total_due // self.installment_amount), self.installment_duration)
+        rest = self.total_due - self.installment_amount * full
+        if rest and full == self.installment_duration:  # tarif khusus: angsuran terakhir lebih besar
+            full, rest = full - 1, rest + self.installment_amount
+        label = f'{rupiah(self.installment_amount)} × {full} {unit}'
+        return f'{label}, terakhir {rupiah(rest)}' if rest else label
+
     def compute_status(self, as_of=None):
         as_of = as_of or timezone.localdate()
         paid = self.total_paid
         if paid >= self.total_due and self.unpaid_penalties == 0:
             return self.LoanStatus.LUNAS
-        if paid < self.installment_amount * self.periods_due(as_of):
+        if self.arrears_on(as_of):
             return self.LoanStatus.TELAT
         return self.LoanStatus.PROSES
 
@@ -525,6 +572,10 @@ class Loan(models.Model):
         self.installment_duration = rate.installment_count
         self.admin_fee = rate.admin_fee
         self.disbursed_amount = rate.loan_amount - rate.admin_fee
+        if self.loan_type == self.LoanType.MONTHLY:
+            self.total_due = monthly_total(rate.loan_amount, rate.installment_count)
+        else:
+            self.total_due = rate.installment_amount * rate.installment_count
 
     def clean(self):
         adding = self._state.adding
@@ -616,6 +667,8 @@ class LoanPayment(models.Model):
         verbose_name='Jumlah Bayar',
     )
     payment_date = models.DateField(default=timezone.localdate, verbose_name='Tanggal Bayar')
+    # Saldo awal & penyesuaian impor: `payment_date` hanya pengisi, bukan tanggal orang membayar.
+    undated = models.BooleanField(default=False, editable=False, verbose_name='Tanggal Tidak Tercatat')
     notes = models.TextField(blank=True, verbose_name='Catatan')
     recorded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

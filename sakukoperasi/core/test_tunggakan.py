@@ -27,13 +27,13 @@ class ArrearsPageTests(KasirTestCase):
     def person(self, number, name='Orang', address='Dusun Mawar'):
         return Member.objects.create(id_member=f'T-{number}', name=f'{name} {number}', address=address)
 
-    def loan(self, member, days_ago, kind='monthly', amount=100_000, count=10, paid=0):
+    def loan(self, member, days_ago, kind='monthly', amount=100_000, count=10, paid=0, total=None):
         """Pinjaman seperti hasil impor (tanpa tabel tarif)."""
         weekly = kind == 'weekly'
         loan = Loan.objects.create(
             member=member, loan_type=kind, loan_number=member.id_week if weekly else member.id_month,
             legacy_contract_no=f'{kind[0].upper()}{member.pk}', loan_date=self.today - timedelta(days=days_ago),
-            loan_amount=amount * count, installment_amount=amount, installment_duration=count,
+            loan_amount=amount * count, total_due=total or amount * count, installment_amount=amount, installment_duration=count,
         )
         if paid:
             LoanPayment.objects.create(loan=loan, amount=paid, payment_date=self.today - timedelta(days=2))
@@ -75,6 +75,24 @@ class ArrearsPageTests(KasirTestCase):
         for text in ('Orang 1', 'Dusun Mawar', loan.full_label, 'Rp 150.000', 'Rp 850.000', 'Rp 15.000'):
             self.assertContains(response, text)
         self.assertContains(response, self.url('angsuran', member))
+
+    def test_last_paid_ignores_opening_balance(self):
+        opening, never, both = self.person(1), self.person(2), self.person(3)
+        for member in (opening, both):
+            LoanPayment.objects.create(
+                loan=self.loan(member, 100), amount=50_000, payment_date=self.today - timedelta(days=100), undated=True)
+        LoanPayment.objects.create(loan=both.loans.get(), amount=1_000, payment_date=self.today - timedelta(days=60))
+        self.loan(never, 100)
+        rows = {row.member.name: row for row in self.get().context['all']['rows']}
+        self.assertEqual([(rows[f'Orang {n}'].last_paid, rows[f'Orang {n}'].undated_only) for n in (1, 2, 3)],
+                         [(None, True), (None, False), (self.today - timedelta(days=60), False)])
+        self.assertContains(self.get(), 'Tidak tercatat', count=1)
+        self.assertContains(self.get(), 'Belum pernah', count=1)
+
+    def test_arrears_never_exceed_the_remaining_total(self):
+        self.loan(self.person(1), 800, amount=104_000, count=12, total=1_240_000, paid=100_000)
+        row, = self.get().context['all']['rows']
+        self.assertEqual((row.arrears, row.remaining), (1_140_000, 1_140_000))
 
     def test_only_loans_in_arrears(self):
         self.loan(self.person(1), 10)  # belum jatuh tempo

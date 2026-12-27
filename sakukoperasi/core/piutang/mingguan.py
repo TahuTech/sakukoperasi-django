@@ -15,7 +15,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
-from core.models import Loan, LoanPayment, Member
+from core.models import Loan, Member
 
 from . import anggota, importer
 from .dates import parse_date_text
@@ -404,7 +404,8 @@ def _write_loan(member, loan_plan, created):
         member=member, loan_type=Loan.LoanType.WEEKLY, loan_number=member.id_week,
         sequence=(last.sequence if last else 0) + 1, loan_date=loan_plan.loan_date,
         installment_amount=loan_plan.installment, installment_duration=loan_plan.tenor,
-        loan_amount=loan_plan.principal, admin_fee=fee, disbursed_amount=loan_plan.principal - fee,
+        total_due=loan_plan.total_due, loan_amount=loan_plan.principal, admin_fee=fee,
+        disbursed_amount=loan_plan.principal - fee,
         legacy_contract_no=loan_plan.key,
         notes='; '.join(filter(None, (f'Impor buku mingguan, baris Excel {loan_plan.row.excel_row}', loan_plan.notes))),
     )
@@ -414,9 +415,7 @@ def _write_loan(member, loan_plan, created):
         raise ValidationError(f'{loan_plan.key} (baris {loan_plan.row.excel_row}): {"; ".join(exc.messages)}') from exc
     created['loans'] += 1
     importer._write_moved(member, loan_plan, created)
-    for payment in loan_plan.payments:
-        LoanPayment(loan=loan, amount=payment.amount, payment_date=payment.date, notes=payment.note).save()
-        created['payments'] += 1
+    importer.write_payments(loan, loan_plan, created)
 
 
 def make_plan(path, decisions=None, accept_suggestions=False, today=None, expected=None):
