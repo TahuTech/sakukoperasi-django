@@ -74,10 +74,20 @@ class MemberAdmin(admin.ModelAdmin):
         }),
         ('ID Sistem', {
             'fields': ('id_week', 'id_month'),
-            'description': 'Nomor ID otomatis dihasilkan sistem',
+            'description': 'ID bulanan otomatis. ID mingguan diberikan saat pinjaman mingguan pertama; isi manual hanya bila '
+                           'orang ini sudah punya nomor di buku lama.',
             'classes': ('collapse',),
         }),
     )
+
+    def get_readonly_fields(self, request, obj=None):
+        # Nomor mingguan melekat pada orangnya: setelah ada, tidak bisa diubah.
+        return (*self.readonly_fields, 'id_week') if obj and obj.id_week else self.readonly_fields
+
+    def has_delete_permission(self, request, obj=None):
+        # Yang punya pinjaman sudah ditolak Django di halaman hapus, lengkap dengan daftar datanya.
+        numbered = bool(obj and obj.id_week and not obj.loans.exists())
+        return super().has_delete_permission(request, obj) and not numbered
 
     @admin.display(description='ID Akun Simpanan')
     def get_savings_account(self, obj):

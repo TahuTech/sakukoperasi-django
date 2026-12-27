@@ -48,6 +48,27 @@ def next_sequence(queryset, field):
     return max_id + 1
 
 
+OLD_WEEKLY_NUMBERS = range(401, 442)  # peminjam lama; tidak pernah diberikan ke orang baru
+
+
+def next_weekly_number(reserved=()):
+    """
+    Nomor mingguan berikutnya: lanjut dari yang terbesar di bawah 400, melewati yang sudah dipakai. Nomor melekat
+    pada orang dan tidak dipakai ulang, jadi nomor di pinjaman lama juga dianggap terpakai.
+    """
+    used = set(reserved)
+    for values in (
+        Member.objects.filter(id_week__isnull=False).values_list('id_week', flat=True),
+        Loan.objects.filter(loan_type=Loan.LoanType.WEEKLY).exclude(loan_number='').values_list('loan_number', flat=True),
+    ):
+        used.update(int(value) for value in values)
+    start = max((number for number in used if number < 400), default=0) + 1
+    for number in range(start, 1000):
+        if number not in used and number not in OLD_WEEKLY_NUMBERS:
+            return number
+    raise ValidationError('Nomor mingguan sudah mencapai batas maksimal 999.')
+
+
 def add_months(value, months):
     """Tambah `months` bulan; tanggal di-clamp ke akhir bulan (31 Jan + 1 bulan = 28/29 Feb)."""
     month_index = value.month - 1 + months
@@ -86,8 +107,10 @@ class Member(models.Model):
     id_week = models.CharField(
         max_length=3,
         unique=True,
+        null=True,
         blank=True,
         verbose_name='ID Mingguan',
+        help_text='Diberikan otomatis saat pinjaman mingguan pertama, lalu tetap. Kosong bila belum pernah meminjam.',
         validators=[RegexValidator(r'^\d{3}$', 'ID mingguan harus tepat 3 digit (001-999).')],
     )
     id_month = models.CharField(
@@ -111,22 +134,41 @@ class Member(models.Model):
         verbose_name = 'Anggota'
         verbose_name_plural = 'Anggota'
 
+    def _check_weekly_number(self):
+        if self._state.adding:
+            return
+        current = Member.objects.filter(pk=self.pk).values_list('id_week', flat=True).first()
+        if current and current != self.id_week:
+            raise ValidationError({'id_week': f'Nomor mingguan {current} melekat pada anggota ini dan tidak dapat diubah.'})
+
+    def clean(self):
+        if self.id_week and str(self.id_week).isdigit():
+            self.id_week = f'{int(self.id_week):03d}'
+        self.id_week = self.id_week or None
+        self._check_weekly_number()
+
+    def delete(self, *args, **kwargs):
+        if self.id_week:
+            raise models.ProtectedError('Anggota yang punya nomor mingguan tidak dapat dihapus; nonaktifkan saja.', {self})
+        return super().delete(*args, **kwargs)
+
     def deactivate(self, on_date=None):
         self.is_active = False
         self.inactive_date = on_date or timezone.localdate()
         self.save(update_fields=['is_active', 'inactive_date'])
 
     def save(self, *args, **kwargs):
-        auto_week = not self.id_week
+        self.id_week = self.id_week or None  # kosong = NULL, supaya tidak dianggap nomor ganda
         auto_month = not self.id_month
 
-        if not auto_week:
+        if self.id_week:
             if not str(self.id_week).isdigit():
                 raise ValidationError({'id_week': 'ID mingguan harus berisi hanya angka.'})
             normalized = int(self.id_week)
             if normalized < 1 or normalized > 999:
                 raise ValidationError({'id_week': 'ID mingguan harus antara 001 dan 999.'})
             self.id_week = f"{normalized:03d}"
+        self._check_weekly_number()
 
         if not auto_month:
             if not str(self.id_month).isdigit():
@@ -137,17 +179,12 @@ class Member(models.Model):
             self.id_month = f"{normalized_month:04d}"
 
         def generate_ids():
-            if auto_week:
-                next_id = next_sequence(Member.objects.all(), 'id_week')
-                if next_id > 999:
-                    raise ValidationError({'id_week': 'ID mingguan sudah mencapai batas maksimal 999.'})
-                self.id_week = f"{next_id:03d}"
             if auto_month:
                 next_month = next_sequence(Member.objects.all(), 'id_month')
                 if next_month > 9999:
                     raise ValidationError({'id_month': 'ID bulanan sudah mencapai batas maksimal 9999.'})
                 self.id_month = f"{next_month:04d}"
-            return auto_week or auto_month
+            return auto_month
 
         save_with_generated_ids(generate_ids, lambda: super(Member, self).save(*args, **kwargs))
 
@@ -474,11 +511,13 @@ class Loan(models.Model):
 
     @property
     def full_label(self):
-        """Untuk kasir: jenis, nomor, dan nomor kontrak (hanya bulanan)."""
-        label = f'{self.get_loan_type_display()} {self.number_label}'
+        """Untuk kasir: mingguan memakai nomor orangnya, bulanan memakai nomor kontrak pinjamannya."""
+        label = self.get_loan_type_display()
         if self.loan_type == self.LoanType.MONTHLY and self.legacy_contract_no:
-            label += f' · Kontrak {self.legacy_contract_no}'
-        return label
+            return f'{label} · Kontrak {self.legacy_contract_no}'
+        if self.loan_type == self.LoanType.WEEKLY and self.loan_number:
+            return f'{label} {self.number_label}'
+        return label if self.sequence <= 1 else f'{label} (ke-{self.sequence})'
 
     # --- Ringkasan keuangan ---
 
@@ -621,14 +660,22 @@ class Loan(models.Model):
 
     def save(self, *args, **kwargs):
         adding = self._state.adding
+        new_week = None
 
         def generate_ids():
+            nonlocal new_week
             if not (adding and self.member_id and self.loan_rate_table_id):
                 return False
             # Jenis harus diketahui dulu untuk menentukan ID anggota yang dipakai.
             self.apply_rate_table()
             member = self.member
-            self.loan_number = member.id_week if self.loan_type == self.LoanType.WEEKLY else member.id_month
+            if self.loan_type == self.LoanType.WEEKLY:
+                # Pinjaman mingguan pertama: orangnya diberi nomor, yang seterusnya dipakai lagi.
+                current = Member.objects.values_list('id_week', flat=True).get(pk=self.member_id)
+                new_week = None if current else f'{next_weekly_number():03d}'
+                self.loan_number = current or new_week
+            else:
+                self.loan_number = member.id_month
             last_sequence = (
                 Loan.objects.filter(member_id=self.member_id, loan_type=self.loan_type)
                 .aggregate(last=Max('sequence'))['last']
@@ -644,9 +691,13 @@ class Loan(models.Model):
             # IntegrityError memicu nomor baru. full_clean() akan menolaknya tanpa mencoba lagi.
             generated = adding and self.loan_rate_table_id
             self.full_clean(exclude={'legacy_contract_no'} if generated else None)
+            if new_week:
+                Member.objects.filter(pk=self.member_id).update(id_week=new_week)
             super(Loan, self).save(*args, **kwargs)
 
         save_with_generated_ids(generate_ids, do_save)
+        if new_week:
+            self.member.id_week = new_week
 
 
 class LoanPayment(models.Model):

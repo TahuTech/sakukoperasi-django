@@ -92,7 +92,7 @@ dari 35 hari sejak terakhir dipakai.
 
 Transaksi harian dikerjakan di halaman kasir (`http://localhost:8000/` di PC koperasi):
 
-1. Ketik nama, ID, atau nomor kontrak di **Cari anggota**, lalu pilih orangnya.
+1. Ketik nama, ID, nomor mingguan, atau nomor kontrak di **Cari anggota**, lalu pilih orangnya.
 2. Pilih **Bayar angsuran**, **Setor simpanan**, **Tarik sukarela**, **Bayar denda**, atau **Pinjaman baru**.
    Tombol **Bayar denda** muncul bila ada denda belum dibayar; satu denda dibayar penuh sekali simpan
    dan tidak dapat dibatalkan.
@@ -194,19 +194,38 @@ satu anggota sehingga bisa dicari, setor, dan tarik di kasir. Akun simpanan poko
 Langkahnya sama (dry-run, isi `tinjauan.csv`, ulangi, lalu `--commit --keputusan tinjauan.csv`):
 
 ```
-SakuKoperasi.exe impor-mingguan "Buku Piutang Mingguan 2025.xlsx" --dry-run --total-harapan 1.000.000 --keluaran laporan-impor-mingguan
+SakuKoperasi.exe impor-mingguan "Kartu Sisa Piutang Mingguan 2027.xlsx" --buku "Buku Piutang Mingguan 2025.xlsx" --dry-run --total-harapan 1.000.000 --keluaran laporan-impor-mingguan
 SakuKoperasi.exe impor-tabungan "Tabungan Nasabah 2025.xlsx" --dry-run --total-harapan 1.000.000 --keluaran laporan-impor-tabungan
 ```
 
-`--total-harapan` diisi total menurut Excel (angka di atas hanya contoh) dan **wajib untuk commit**. Mingguan: jumlah sisa
-pinjaman di semua baris, termasuk yang dilewati. Tabungan: total saldo akhir nasabah yang diimpor. Bila tidak sama, commit
+`--total-harapan` diisi total menurut Excel (angka di atas hanya contoh) dan **wajib untuk commit**. Mingguan: jumlah SISA di
+semua baris kartu, termasuk yang dilewati. Tabungan: total saldo akhir nasabah yang diimpor. Bila tidak sama, commit
 ditolak walau memakai `--terima-saran`.
 
-**Mingguan** (Sheet1): kolom A adalah ID Mingguan. Tanggal bayar dibaca dari komentar sel; yang tidak terbaca dijumlahkan
-menjadi satu pembayaran "saldo awal". Nomor tidak sah, nominal kosong, nomor sama dengan nama berbeda, tanggal pinjam
-kosong atau sesudah tanggal bayar, dan tahun yang mustahil masuk tinjauan. Bagian "Baris yang tidak diimpor" di
-`laporan.txt` menunjukkan sisa tagihan yang belum ikut masuk: periksa sebelum commit. Bila ID Mingguan sudah dimiliki
-anggota lain di aplikasi, pilihan `tukar` memberi anggota lama itu nomor baru.
+**Mingguan** memakai dua berkas:
+
+- **Kartu sisa** (header di baris 4: No, NAMA, ALAMAT, TANGGAL, PINJAMAN, PEMBAYARAN, SISA): sumber pinjaman dan sisanya.
+  PEMBAYARAN menjadi satu saldo awal tanpa tanggal. Baris tanpa nomor ("Tutup Tahun ...") dilewati. Bila PINJAMAN -
+  PEMBAYARAN tidak sama dengan SISA, commit ditolak: betulkan Excel-nya.
+- **Buku lama** (`--buku`): hanya untuk daftar orang dan nomornya. Yang tidak ada di kartu dibuat sebagai anggota dengan
+  nomornya, tanpa pinjaman.
+
+**Nomor mingguan melekat pada orang**, tetap selamanya, dan tidak dipakai ulang. Anggota baru tidak punya nomor sampai
+pinjaman mingguan pertamanya; setelah ada, nomor tidak bisa diubah dan anggotanya tidak bisa dihapus (hanya
+dinonaktifkan). Nomor baru melanjutkan yang terbesar di bawah 400; seri 401-441 khusus peminjam lama.
+
+`nomor-dua-orang` muncul bila satu nomor tercatat atas nama dua orang (beda ejaan seperti Feny/Feni dianggap satu orang).
+Tidak ada saran. Orangnya ditandai A dan B di kolom `masalah`; isi `keputusan` dengan pemilik nomor itu, lalu nomor untuk
+yang lain:
+
+| Keputusan | Artinya |
+|---|---|
+| `A B=baru` | A memakai nomor itu, B mendapat nomor berikutnya |
+| `B A=kosong` | B memakai nomor itu, A tanpa nomor (hanya bila pinjaman terakhir A lebih dari setahun lalu) |
+| `A B=30` | A memakai nomor itu, B memakai nomor 30. Bila B memang tercatat di nomor 30, keduanya disatukan |
+| `sama` | A dan B satu orang |
+
+Nomor lama orang yang berganti nomor dicatat di catatan pinjamannya.
 
 **Tabungan** (blok "KARTU SIMPANAN TAHUN 2026"): tiap nasabah mendapat rekening `SJ-001` dst. berisi saldo awal per
 1 Januari 2026, lalu satu setoran dan satu penarikan ringkasan bertanggal hari impor.

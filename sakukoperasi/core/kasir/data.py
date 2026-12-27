@@ -21,16 +21,32 @@ def search_members(query):
         return []
     match = Q(name__icontains=query) | Q(id_member__icontains=query)
     if query.isdigit():
-        match |= Q(id_week=query.zfill(3)) | Q(id_month=query.zfill(4))
+        match |= Q(id_week=query.zfill(3))
     # Nomor kontrak, termasuk pinjaman yang sudah lunas ("1237 A" sama dengan "1237A").
     contract = ''.join(query.split()).upper()
     match |= Q(loans__legacy_contract_no=contract)
     members = list(Member.objects.filter(match).distinct().order_by('-is_active', 'name', 'id_member')[:SEARCH_LIMIT])
-    # ID bulanan dan nomor kontrak sama-sama 4 digit: tandai siapa yang cocok karena nomor kontraknya.
     owners = set(Loan.objects.filter(legacy_contract_no=contract).values_list('member_id', flat=True))
+    add_contracts(members)
     for member in members:
-        member.matched_contract = contract if member.pk in owners else ''
+        if member.pk in owners:
+            member.contract = contract  # yang dicari, walau bukan pinjaman terbarunya
     return members
+
+
+def add_contracts(members):
+    """Isi `contract`: nomor kontrak pinjaman bulanan yang masih berjalan, atau yang terakhir."""
+    loans = (
+        Loan.objects.filter(member__in=members, loan_type=Loan.LoanType.MONTHLY).exclude(legacy_contract_no='')
+        .order_by('sequence').values_list('member_id', 'status', 'legacy_contract_no')
+    )
+    latest, running = {}, {}
+    for member_id, status, number in loans:
+        latest[member_id] = number
+        if status != Loan.LoanStatus.LUNAS:
+            running[member_id] = number
+    for member in members:
+        member.contract = running.get(member.pk) or latest.get(member.pk, '')
 
 
 def assess(loan, today):

@@ -1,7 +1,7 @@
-"""Tes impor piutang mingguan. Semua data fiktif."""
+"""Tes impor piutang mingguan (kartu sisa + buku lama). Semua data fiktif."""
 
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
@@ -12,194 +12,150 @@ from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase
+from django.utils import timezone
 
-from core.models import Loan, LoanPayment, Member, Tanggungan
-from core.piutang import importer, mingguan
+from core.models import Loan, LoanPayment, LoanRateTable, Member, Tanggungan
+from core.piutang import buku, importer, mingguan
 from core.piutang.reader import SheetError
 
 ORDER = {'urutan': 'lanjut'}  # tes ini tidak mengimpor bulanan lebih dulu
-HEADER = ['no', 'tanggal', 'alamat ', 'nama', 'pinjam', 'bunga', *(f'P{i}' for i in range(1, 11)), 'Sisa Pembayaran']
+BOOK_HEADER = ['no', 'tanggal', 'alamat ', 'nama', 'pinjam', 'bunga', *(f'P{i}' for i in range(1, 11)), 'Sisa Pembayaran']
+RECENT = datetime.combine(timezone.localdate() - timedelta(days=60), datetime.min.time())
 
 
-def note(text):
-    return f'First quarter:\n{text}\n'
+def card(no, name, loan, paid=None, day=datetime(2015, 1, 10), sisa=None, address='Dusun A'):
+    return [no, name, address, day, loan, paid, loan - (paid or 0) if sisa is None else sisa]
 
 
-def row(no, day, name, loan, *pay):
-    """`pay`: (nomor P, jumlah, komentar atau None)."""
-    return {'no': no, 'date': day, 'name': name, 'loan': loan, 'pay': pay}
-
-
-def rows():
+def cards():
     return [
-        # Dua pinjaman satu orang; tanpa komentar dan "22026" dijumlahkan jadi saldo awal.
-        row(130, datetime(2025, 1, 4), 'Andi Contoh', 500000, (1, 50000, None), (2, 50000, note('14 Februari 22026')),
-            (3, 100000, note('18 Januari 2025')), (10, 300000, note('01 Maret 2025'))),
-        row(130, datetime(2025, 3, 8), 'Andi Contoh', 1000000, (1, 100000, note('15 Maret 2025'))),
-        row(7, datetime(2025, 1, 1), 'Budi Fiktif', 1000000, (1, 100000, note('8 Januari 2025')),
-            (2, 100000, note('15 Januari 2015')), (3, 100000, note('01 Februari 2925'))),
-        row(7, datetime(2026, 1, 1), 'Budi Fiktif', ' ', (1, 50000, None)),
-        row('110]', datetime(2025, 1, 1), 'Citra Rekaan', 1000000),
-        row(0, datetime(2025, 1, 1), 'Dewi Karangan', 800000),
-        row(8, datetime(2025, 1, 1), 'Wira', 500000, (1, 500000, note('8 Januari 2025'))),
-        row(8, datetime(2025, 2, 1), 'Wira', 500000, (1, 500000, note('8 Februari 2025'))),
-        row(8, datetime(2025, 3, 1), 'Wiro', 500000, (1, 500000, note('8 Maret 2025'))),
-        row(135, datetime(2025, 1, 1), 'Eko Imajiner', 500000, (1, 500000, note('8 Januari 2025'))),
-        row(135, datetime(2025, 2, 1), 'Eko Imajiner', 500000),
-        row(135, datetime(2025, 4, 1), 'Rudi Samaran', 1500000),
-        row(20, None, 'Fani Tanpa Tanggal', 1000000, (1, 800000, None)),
-        row(21, datetime(2025, 9, 7), 'Gita Terbalik', 500000, (1, 50000, note('18 Januari 2025'))),
-        row(None, datetime(2026, 10, 17), None, None),  # baris cadangan
+        card(1, 'Siti Contoh', 500000, 100000),
+        card(7, 'Budi Fiktif', 320000, 155000),  # nominal di luar tabel tarif
+        [None, 'Tutup Tahun 2020', None, None, None, None, 565000],
+        card(144, 'Toby Rekaan', 30000),
+        card(417, 'Dewi Karangan', 1000000, 1000000),
+        [None, None, 'Dusun A', None, None, None, None],
     ]
 
 
-def build(path, data):
+def build_card(path, data, title=True):
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = 'Sheet1'
-    ws.append(HEADER)
-    for item in data:
-        loan = item['loan']
-        number = isinstance(loan, int)
-        ws.append([item['no'], item['date'], 'Dusun A', item['name'], loan, loan / 10 if number else 0])
-        for column, amount, text in item['pay']:
-            cell = ws.cell(ws.max_row, 6 + column, amount)
-            if text:
-                cell.comment = openpyxl.comments.Comment(text, 'A')
-        ws.cell(ws.max_row, 17, loan - sum(p[1] for p in item['pay']) if number else 0)
+    for _ in range(3 if title else 0):
+        ws.append(['KOPERASI CONTOH'])
+    for item in [['No', 'NAMA', 'ALAMAT ', 'TANGGAL', 'PINJAMAN ', 'PEMBAYARAN', 'SISA'], *data]:
+        ws.append(item)
     wb.save(path)
 
 
-class WeeklyImportTests(TestCase):
+def build_book(path, people):
+    """`people`: (nomor, nama[, tanggal])."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'Sheet1'
+    ws.append(BOOK_HEADER)
+    for number, name, *day in people:
+        ws.append([number, day[0] if day else datetime(2015, 2, 1), 'Dusun B', name, 500000, 50000, 50000])
+    wb.save(path)
+
+
+class WeeklyCase(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        cls.path = Path(cls.tmp.name) / 'mingguan.xlsx'
+        cls.path, cls.book = Path(cls.tmp.name) / 'kartu.xlsx', Path(cls.tmp.name) / 'buku.xlsx'
 
-    def run_import(self, data=None, commit=True, decisions=None, accept=True, backup=None):
-        build(self.path, data or rows())
-        # Target = sisa di Excel dari data uji itu sendiri; pemeriksaannya diuji terpisah di bawah.
-        total = sum(max(r['loan'] - sum(p[1] for p in r['pay']), 0) for r in data or rows() if isinstance(r['loan'], int))
-        return mingguan.run(self.path, commit, {**ORDER, **(decisions or {})}, accept, backup, total)
+    def run_import(self, data=None, book=(), commit=True, decisions=None, accept=True, backup=None):
+        data = cards() if data is None else data
+        build_card(self.path, data)
+        build_book(self.book, book)
+        total = sum(row[4] - (row[5] if isinstance(row[5], int) else 0) for row in data if row[0] and row[4])
+        return mingguan.run(self.path, self.book, commit, {**ORDER, **(decisions or {})}, accept, backup, total)
 
-    def items(self, plan, code):
-        return [item for item in plan.items if item.code == code]
+    def blocked(self, *args, **kwargs):
+        with self.assertRaises(importer.ImportBlocked) as ctx:
+            self.run_import(*args, **kwargs)
+        return ctx.exception.items
 
     def loan(self, key):
         return Loan.objects.get(legacy_contract_no=key)
 
+    def numbers(self):
+        return {member.name: member.id_week for member in Member.objects.all()}
+
+
+class CardTests(WeeklyCase):
     def test_wrong_layout_is_refused(self):
-        openpyxl.Workbook().save(self.path)
+        build_card(self.path, cards(), title=False)
         with self.assertRaises(SheetError):
-            mingguan.read_sheet(self.path)
+            mingguan.read_card(self.path)
+        with self.assertRaises(SheetError):
+            buku.read_sheet(self.path)
 
-    def test_loans_of_one_person_and_values(self):
-        self.run_import()
-        first, second = self.loan('M130-20250104'), self.loan('M130-20250308')
-        self.assertEqual(first.member, second.member)
-        self.assertEqual((first.member.id_week, second.loan_number, second.sequence), ('130', '130', 2))
-        self.assertEqual((second.loan_type, second.installment_amount, second.installment_duration), ('weekly', 100000, 10))
-        self.assertEqual((second.admin_fee, second.disbursed_amount, second.remaining), (100000, 900000, 900000))
-        self.assertEqual(first.status, Loan.LoanStatus.LUNAS)
+    def test_loan_values_and_undated_opening_balance(self):
+        plan, counts = self.run_import()
+        self.assertEqual((counts['loans'], counts['payments'], plan.blank_rows), (4, 3, 2))
+        loan = self.loan('M007-20150110')
+        self.assertEqual((loan.loan_number, loan.member.id_week, loan.total_due), ('007', '007', 320000))
+        self.assertEqual((loan.installment_amount, loan.installment_duration, loan.remaining), (32000, 10, 165000))
+        payment = loan.payments.get()
+        self.assertEqual((payment.amount, payment.undated), (155000, True))
+        self.assertEqual(self.loan('M144-20150110').payments.count(), 0)
+        self.assertEqual(self.loan('M417-20150110').status, Loan.LoanStatus.LUNAS)
+        self.assertFalse(LoanRateTable.objects.exists())
 
-    def test_readable_dates_one_by_one_and_the_rest_as_one_opening_balance(self):
-        plan, _ = self.run_import()
-        payments = list(self.loan('M130-20250104').payments.order_by('payment_date').values_list('payment_date', 'amount'))
-        self.assertEqual(payments, [(date(2025, 1, 4), 100000), (date(2025, 1, 18), 100000), (date(2025, 3, 1), 300000)])
-        self.assertEqual(len(self.items(plan, 'tanggal-tak-terbaca')), 1)
-
-    def test_impossible_years_need_a_decision(self):
-        plan, _ = self.run_import(commit=False)
-        found = self.items(plan, 'tanggal-bayar')
-        self.assertEqual(len(found), 2)
-        self.assertIn('2015', found[0].issue)
-        self.assertIn('2925', found[1].issue)
-        self.run_import(decisions={found[0].key: '2025-01-15'})
-        dates = set(self.loan('M007-20250101').payments.values_list('payment_date', flat=True))
-        self.assertIn(date(2025, 1, 15), dates)
-
-    def test_problem_rows_are_reported_not_guessed(self):
-        plan, _ = self.run_import()
-        self.assertEqual(len(self.items(plan, 'nominal-kosong')), 1)
-        self.assertEqual(len(self.items(plan, 'nomor-janggal')), 2)
-        self.assertFalse(Member.objects.filter(name__in=['Citra Rekaan', 'Dewi Karangan', 'Rudi Samaran']).exists())
-        self.assertEqual(self.loan('M007-20250101').member.loans.count(), 1)
-        self.assertIn('Rp 3.950.000', '\n'.join(mingguan.skipped_lines(plan)))  # Citra, Dewi, Rudi, Fani, Gita
-
-    def test_same_number_with_another_name(self):
-        plan, _ = self.run_import(commit=False)
-        by_name = {item.name: item for item in self.items(plan, 'nomor-sama-nama-beda')}
-        self.assertEqual((by_name['Wiro'].suggestion, by_name['Rudi Samaran'].suggestion), ('gabung', 'lewati'))
-        self.run_import(decisions={by_name['Rudi Samaran'].key: '136'})
-        self.assertEqual(Member.objects.get(id_week='136').name, 'Rudi Samaran')
-        self.assertEqual(Member.objects.get(id_week='008').loans.count(), 3)
-
-    def test_missing_or_reversed_loan_date_needs_a_date(self):
-        plan, _ = self.run_import(commit=False)
-        found = {item.name: item for item in self.items(plan, 'tanggal-pinjam')}
-        self.assertEqual(set(found), {'Fani Tanpa Tanggal', 'Gita Terbalik'})
-        self.run_import(decisions={found['Fani Tanpa Tanggal'].key: '2024-12-07'})
-        self.assertEqual(self.loan('M020-20241207').remaining, Decimal(200000))
-
-    def test_nonexistent_or_future_date_decision_is_refused(self):
-        plan, _ = self.run_import(commit=False)
-        key = self.items(plan, 'tanggal-pinjam')[0].key
-        for value in ('2025-02-31', '2999-01-01'):
-            with self.assertRaises(importer.ImportBlocked):
-                self.run_import(decisions={key: value})
-
-    def test_overlapping_open_loans_go_to_review(self):
-        data = [row(5, datetime(2025, 1, 1), 'Hadi Samaran', 500000), row(5, datetime(2025, 6, 1), 'Hadi Samaran', 500000)]
-        with self.assertRaises(importer.ImportBlocked) as ctx:
-            self.run_import(data, accept=True)  # tidak punya saran
-        item, = ctx.exception.items
-        self.assertEqual((item.key, item.choices), ('tumpang:M005-20250101', 'tetap-ditagih / tutup-lama / lewati-lama'))
-        self.run_import(data, decisions={item.key: 'tutup-lama'})
-        self.assertEqual(self.loan('M005-20250101').status, Loan.LoanStatus.LUNAS)
-        self.assertIn('Ditutup saat impor', self.loan('M005-20250101').payments.get().notes)
-
-    def test_old_loan_still_billed_moves_to_tanggungan(self):
-        data = [row(5, datetime(2025, 1, 1), 'Hadi Samaran', 500000, (1, 50000, None)),
-                row(5, datetime(2025, 6, 1), 'Hadi Samaran', 500000)]
-        for _ in range(2):
-            self.run_import(data, decisions={'tumpang:M005-20250101': 'tetap-ditagih'})
-        item, old = Tanggungan.objects.get(), self.loan('M005-20250101')
-        self.assertEqual((item.member, item.remaining), (old.member, 450000))
-        self.assertEqual(old.status, Loan.LoanStatus.LUNAS)
-        self.assertIn('Sisa dipindah ke Tanggungan', old.notes)
+    def test_rows_that_do_not_add_up_refuse_the_commit(self):
+        future = datetime.combine(timezone.localdate() + timedelta(days=2), datetime.min.time())
+        for bad, text in (
+            (card(9, 'Salah Sisa', 500000, 100000, sisa=300000), 'SISA Rp 300.000'),
+            (card(9, 'Teks', 500000)[:5] + ['seratus', 500000], 'PEMBAYARAN tidak terbaca'),
+            (card(9, 'Masa Depan', 500000, day=future), 'masa depan'),
+            (card(9, 'Tanpa Tanggal', 500000, day=None), 'tanggal kosong'),
+            (card('9x', 'Nomor Aneh', 500000), 'nomor bukan'),
+            (card(None, 'Tanpa Nomor', 500000), 'tidak ada nomor'),
+        ):
+            backup = mock.Mock()
+            with self.assertRaises(importer.ImportRejected) as ctx:
+                self.run_import([*cards(), bad], backup=backup)
+            self.assertEqual(len(ctx.exception.blockers), 1, text)
+            self.assertIn(text, ctx.exception.blockers[0])
+            backup.assert_not_called()
+        self.assertEqual(Member.objects.count(), 0)
 
     def test_total_must_be_given_and_must_match(self):
-        data = [row(5, datetime(2025, 1, 1), 'Hadi Samaran', 500000), row(6, None, 'Ira Fiktif', 300000)]
-        build(self.path, data)
+        build_card(self.path, cards())
+        build_book(self.book, [])
         with self.assertRaisesMessage(importer.ImportFailed, '--total-harapan'):
-            mingguan.run(self.path, True, None, True)
+            mingguan.run(self.path, self.book, True, ORDER, True)
         with self.assertRaises(importer.ImportBlocked) as ctx:
-            mingguan.run(self.path, True, ORDER, True, None, Decimal(500000))
+            mingguan.run(self.path, self.book, True, ORDER, True, None, Decimal(500000))
         self.assertEqual([item.code for item in ctx.exception.items], ['total-beda'])
-        self.assertEqual(Loan.objects.count(), 0)
-        # Baris yang dilewati (tanpa tanggal) tetap ikut dihitung, sama seperti di Excel.
-        mingguan.run(self.path, True, ORDER, True, None, Decimal(800000))
-        self.assertEqual(Loan.objects.count(), 1)
 
-    def test_dry_run_and_open_items_save_nothing(self):
-        backup = mock.Mock()
-        self.run_import(commit=False, backup=backup)
-        with self.assertRaises(importer.ImportBlocked):
-            self.run_import(accept=False, backup=backup)
-        backup.assert_not_called()
-        self.assertEqual((Member.objects.count(), Loan.objects.count()), (0, 0))
+    def test_two_open_loans_of_one_person_have_no_suggestion(self):
+        data = [card(73, 'Erni Samaran', 500000, 330000), card(73, 'Erni Samaran', 1000000, 100000, datetime(2023, 2, 18))]
+        item, = self.blocked(data)
+        self.assertEqual((item.key, item.suggestion), ('tumpang:M073-20150110', ''))
+        self.assertEqual(item.choices, 'tetap-ditagih / tutup-lama / lewati-lama')
+        for _ in range(2):
+            self.run_import(data, decisions={item.key: 'tetap-ditagih'})
+        self.assertEqual(Tanggungan.objects.get().remaining, 170000)
+        self.assertEqual(self.loan('M073-20230218').remaining, 900000)
+        self.assertEqual(Member.objects.count(), 1)
 
-    def test_repeating_the_import_adds_nothing(self):
+    def test_dry_run_saves_nothing_and_repeating_adds_nothing(self):
         def counts():
             return Member.objects.count(), Loan.objects.count(), LoanPayment.objects.count()
-        self.run_import()
+        book = [(20, 'Gita Lama')]
+        self.run_import(book=book, commit=False)
+        self.assertEqual(counts(), (0, 0, 0))
+        self.run_import(book=book)
         before = counts()
-        _, written = self.run_import()
-        self.assertEqual((counts(), written['loans']), (before, 0))
+        self.assertEqual(before, (5, 4, 3))
+        plan, written = self.run_import(book=book)
+        self.assertEqual((counts(), written['loans'], plan.unresolved), (before, 0, []))
 
     def test_failure_rolls_everything_back(self):
-        Member.objects.create(id_member='A-1', name='Orang Lain', address='x', id_week='130')
         real, calls = mingguan._write_loan, []
 
         def broken(*args):
@@ -210,28 +166,106 @@ class WeeklyImportTests(TestCase):
 
         with mock.patch.object(mingguan, '_write_loan', broken), self.assertRaises(importer.ImportFailed):
             self.run_import()
-        self.assertEqual((Member.objects.count(), Loan.objects.count()), (1, 0))
-        self.assertEqual(Member.objects.get().id_week, '130')
+        self.assertEqual((Member.objects.count(), Loan.objects.count()), (0, 0))
 
-    def test_number_held_by_someone_else_is_swapped_only_by_decision(self):
-        other = Member.objects.create(id_member='A-1', name='Orang Lain', address='x', id_week='130')
-        with self.assertRaises(importer.ImportBlocked) as ctx:
-            self.run_import(accept=False)
-        self.assertIn('id-week-terpakai', {item.code for item in ctx.exception.items})
-        self.run_import()
-        other.refresh_from_db()
-        self.assertNotIn(int(other.id_week), {130, 7, 8, 135})
-        self.assertEqual(self.loan('M130-20250104').member.name, 'Andi Contoh')
+    def test_command_writes_reports(self):
+        build_card(self.path, cards())
+        build_book(self.book, [(20, 'Gita Lama')])
+        folder, out = Path(self.tmp.name) / 'laporan', StringIO()
+        args = ['import_piutang_mingguan', str(self.path), '--buku', str(self.book), '--keluaran', str(folder)]
+        call_command(*args, '--dry-run', stdout=out)
+        self.assertIn('Target: belum diberikan', out.getvalue())
+        self.assertEqual({p.name for p in folder.iterdir()}, {'laporan.txt', 'tinjauan.csv', 'pinjaman.csv'})
+        text = (folder / 'laporan.txt').read_text(encoding='utf-8')
+        self.assertIn('020: Gita Lama (hanya di buku lama)', text)
+        self.assertIn('Nomor untuk peminjam baru berikutnya: 145', text)
+        for extra, message in (((), '--total-harapan'), (('--total-harapan', '1.000'), 'Commit ditolak')):
+            with self.assertRaisesMessage(CommandError, message):
+                call_command(*args, '--commit', *extra, stdout=StringIO())
+        with self.assertRaisesMessage(CommandError, '--buku'):
+            call_command('import_piutang_mingguan', str(self.path), '--dry-run', stdout=StringIO())
 
-    def test_holder_with_weekly_loans_keeps_the_number(self):
-        self.run_import([row(130, datetime(2025, 1, 1), 'Orang Lain', 500000)])
-        self.run_import()
-        self.assertEqual(Member.objects.get(id_week='130').name, 'Orang Lain')
-        self.assertFalse(Loan.objects.filter(legacy_contract_no='M130-20250104').exists())
 
-    def monthly_member(self, name='Andi Contoh', week='001', contract='901', code='IMP-0001'):
-        """Anggota hasil impor bulanan, dengan id_week otomatis."""
-        member = Member.objects.create(id_member=code, name=name, address='Dusun Mawar', id_week=week)
+class NumberTests(WeeklyCase):
+    """Nomor mingguan melekat pada orang."""
+
+    def test_people_only_in_the_old_book_keep_their_number_without_a_loan(self):
+        self.run_import(book=[(20, 'Gita Lama'), (20, 'Gita Lama'), (1, 'Siti Contoh')])
+        member = Member.objects.get(id_week='020')
+        self.assertEqual((member.name, member.loans.count()), ('Gita Lama', 0))
+        self.assertEqual(Member.objects.count(), 5)
+
+    def test_spelling_variants_are_one_person(self):
+        for a, b in (('Feny', 'Feni'), ('Tobi', 'Toby'), ('Faisal', 'Faizal'), ('Paulus Uji', 'Paolus Uji')):
+            self.assertTrue(mingguan.same_spelling(a, b), a)
+        for a, b in (('Gina', 'Bagus Uji'), ('Melati', 'Kartono'), ('Tarjo', 'Tarmin'), ('Wulan', 'Wulandari')):
+            self.assertFalse(mingguan.same_spelling(a, b), a)
+        self.run_import(book=[(144, 'Tobi Rekaan')])
+        self.assertEqual(Member.objects.get(id_week='144').name, 'Toby Rekaan')
+
+    def two_people(self):
+        return ([card(1, 'Siti Contoh', 500000), card(22, 'Kasno Lama', 200000),
+                 card(22, 'Muklis Baru', 1000000, 700000, RECENT)], [(144, 'Zaki Terakhir')])
+
+    def test_number_of_two_people_is_never_guessed(self):
+        data, book = self.two_people()
+        item, = self.blocked(data, book)
+        self.assertEqual((item.code, item.suggestion), ('nomor-dua-orang', ''))
+        # Peminjam baru tidak boleh tanpa nomor.
+        self.assertEqual(item.choices, 'sama / A B=baru|nomor / B A=baru|kosong|nomor')
+        self.assertIn('A = "Kasno Lama"', item.issue)
+        for wrong in ('A', 'A B=kosong', 'C A=baru', 'A B=1'):  # 1 milik Siti
+            self.assertEqual(len(self.blocked(data, book, decisions={item.key: wrong})), 1, wrong)
+
+    def test_owner_and_the_other_person(self):
+        data, book = self.two_people()
+        key = self.blocked(data, book)[0].key
+        for choice, kasno, muklis in (
+            ('B A=kosong', None, '022'), ('b a=BARU', '145', '022'), ('A B=baru', '022', '145'), ('A  B=30', '022', '030'),
+        ):
+            with self.subTest(choice), mock.patch.object(importer, 'finish_loans', side_effect=lambda plan: self.check(kasno, muklis)):
+                self.run_import(data, book, commit=False, decisions={key: choice})
+        self.run_import(data, book, decisions={key: 'B A=kosong'})
+        old = self.loan('M022-20150110')
+        self.assertEqual((old.loan_number, old.full_label), ('', 'Mingguan'))
+        self.assertIn('Nomor lama 022', old.notes)
+        plan, written = self.run_import(data, book, decisions={key: 'B A=kosong'})
+        self.assertEqual((written['members'], written['loans']), (0, 0))
+
+    def check(self, kasno, muklis):
+        numbers = self.numbers()
+        self.assertEqual((numbers['Kasno Lama'], numbers['Muklis Baru']), (kasno, muklis))
+        self.assertEqual(Loan.objects.get(member__name='Muklis Baru').loan_number, muklis)
+
+    def test_same_person_under_one_number(self):
+        data, book = self.two_people()
+        key = self.blocked(data, book)[0].key
+        items = self.blocked(data, book, decisions={key: 'sama'})
+        self.assertEqual([item.code for item in items], ['tumpang-tindih'])
+
+    def test_person_recorded_under_two_numbers_is_joined_by_the_decision(self):
+        # Mirip data nyata: orangnya bernomor 30 di buku, tetapi tertulis 103 di kartu.
+        data = [card(103, 'Miran Contoh', 1000000, 650000, RECENT), card(103, 'Paolus Contoh', 2000000, 0, RECENT),
+                card(30, 'Mujiono Lama', 280000)]
+        book = [(30, 'Miran Contoh', RECENT), (103, 'Paulus Contoh', RECENT)]
+        first, second = self.blocked(data, book)
+        self.assertIn('nama ini juga tercatat di nomor 103', first.issue)
+        self.run_import(data, book, decisions={first.key: 'A B=kosong', second.key: 'B A=30'})
+        self.assertEqual(self.numbers(), {'Miran Contoh': '030', 'Paolus Contoh': '103', 'Mujiono Lama': None})
+        self.assertEqual(Member.objects.get(id_week='030').loans.get().remaining, 350000)
+
+    def test_unreadable_number_in_the_old_book(self):
+        plan, _ = self.run_import(book=[('1]', 'Siti Contoh')])
+        self.assertEqual([i.needs_decision for i in plan.items if i.code == 'nomor-tak-terbaca'], [False])
+        item, = self.blocked(book=[('x', 'Hana Baru')])
+        self.assertEqual((item.code, item.suggestion), ('nomor-tak-terbaca', ''))
+        self.run_import(book=[('x', 'Hana Baru')], decisions={item.key: '55'})
+        self.assertEqual(Member.objects.get(id_week='055').name, 'Hana Baru')
+
+
+class LinkTests(WeeklyCase):
+    def monthly_member(self, name='Budy Fiktif', contract='901', code='IMP-0001'):
+        member = Member.objects.create(id_member=code, name=name, address='Dusun Mawar')
         loan = Loan.objects.create(
             member=member, loan_number=member.id_month, legacy_contract_no=contract, loan_date=date(2025, 1, 1),
             loan_amount=1000, total_due=1000, installment_amount=1000, installment_duration=1)
@@ -239,64 +273,65 @@ class WeeklyImportTests(TestCase):
         return member
 
     def test_member_from_the_monthly_import_is_offered_never_guessed(self):
-        # Nama mirip, dan nomornya kebetulan sama: tetap harus diputuskan, juga dengan --terima-saran.
-        known = self.monthly_member('Andy Contoh', week='130')
-        with self.assertRaises(importer.ImportBlocked) as ctx:
-            self.run_import()
-        item, = ctx.exception.items
+        known = self.monthly_member()
+        item, = self.blocked()
         self.assertEqual((item.code, item.suggestion), ('hubungkan-anggota', ''))
         self.assertEqual(item.choices, 'hubungkan:IMP-0001 / anggota-baru')
-        self.assertIn('IMP-0001 "Andy Contoh" (Dusun Mawar; pinjaman bulanan 901)', item.issue)
+        self.assertIn('IMP-0001 "Budy Fiktif" (Dusun Mawar; pinjaman bulanan 901)', item.issue)
         self.run_import(decisions={item.key: 'hubungkan: IMP-0001'})
         known.refresh_from_db()
-        self.assertEqual((known.id_week, known.loans.count()), ('130', 3))
-        self.assertFalse(Member.objects.filter(name='Andi Contoh').exists())
+        self.assertEqual((known.id_week, known.loans.count()), ('007', 2))
+        self.assertFalse(Member.objects.filter(name='Budi Fiktif').exists())
 
-    def test_linked_member_takes_the_number_from_excel(self):
-        known = self.monthly_member(week='007')  # nomor otomatisnya milik orang lain di buku mingguan
-        self.run_import(decisions={'anggota:130': 'hubungkan:IMP-0001'})
+    def test_person_from_the_old_book_can_be_linked_and_repeated(self):
+        known = self.monthly_member('Gita Lamaran')
+        book = [(20, 'Gita Lama')]
+        item, = self.blocked(book=book)
+        self.assertIn('hanya di buku lama', item.issue)
+        for _ in range(2):
+            self.run_import(book=book, decisions={item.key: 'hubungkan:IMP-0001'})
         known.refresh_from_db()
-        self.assertEqual((known.id_week, known.loans.count()), ('130', 3))
-        self.assertEqual(Member.objects.get(id_week='007').name, 'Budi Fiktif')
+        self.assertEqual((known.id_week, Member.objects.count()), ('020', 4 + 1))
 
-    def test_new_member_when_refused_and_invalid_choice_is_refused(self):
-        known = self.monthly_member()
-        with self.assertRaises(importer.ImportBlocked):
-            self.run_import(decisions={'anggota:130': 'hubungkan:IMP-0099'})
-        self.run_import(decisions={'anggota:130': 'anggota-baru'})
-        self.assertEqual(known.loans.count(), 1)
-        self.assertEqual(Member.objects.filter(name='Andi Contoh').count(), 2)
+    def test_linked_person_with_a_new_number_can_be_repeated(self):
+        known = self.monthly_member('Gita Lamaran')
+        data, book = [card(20, 'Zaki Lain', 500000)], [(20, 'Gita Lama')]
+        choices = {}
+        for _ in range(2):
+            for item in self.blocked(data, book, decisions=choices):
+                choices[item.key] = 'B A=baru' if item.code == 'nomor-dua-orang' else 'hubungkan:IMP-0001'
+            if len(choices) == 2:
+                break
+        for _ in range(2):
+            self.run_import(data, book, decisions=choices)
+            known.refresh_from_db()
+            self.assertEqual((known.id_week, Member.objects.count()), ('021', 2))
 
-    def test_automatic_number_of_an_unrelated_import_is_replaced_without_asking(self):
-        other = self.monthly_member('Orang Lain', week='130')
-        plan, _ = self.run_import()
-        self.assertEqual([i.needs_decision for i in self.items(plan, 'id-week-diganti')], [False])
-        other.refresh_from_db()
-        self.assertNotIn(int(other.id_week), {130, 7, 8, 135})
+    def test_refused_link_makes_a_new_member_and_invalid_choice_is_refused(self):
+        self.monthly_member()
+        item, = self.blocked()
+        self.blocked(decisions={item.key: 'hubungkan:IMP-0099'})
+        self.run_import(decisions={item.key: 'anggota-baru'})
+        self.assertEqual(self.numbers()['Budy Fiktif'], None)
+        self.assertEqual(self.numbers()['Budi Fiktif'], '007')
 
-    def test_similar_member_with_weekly_loans_is_reported(self):
-        self.run_import([row(50, datetime(2025, 1, 1), 'Andi Contoh', 500000)])
-        with self.assertRaises(importer.ImportBlocked) as ctx:
-            self.run_import()
-        item, = ctx.exception.items
+    def test_number_held_by_someone_else_is_never_taken(self):
+        Member.objects.create(id_member='A-1', name='Orang Lain', address='x', id_week='007')
+        item, = self.blocked()
+        self.assertEqual(item.choices, 'hubungkan:A-1 / lewati')
+        self.assertIn('Nomor 007 di aplikasi milik A-1', item.issue)
+        self.run_import(decisions={item.key: 'lewati'})
+        self.assertEqual(Member.objects.get(id_week='007').name, 'Orang Lain')
+
+    def test_similar_member_with_another_number_is_reported(self):
+        Member.objects.create(id_member='A-1', name='Budi Fiktif', address='x', id_week='050')
+        item, = self.blocked()
         self.assertEqual(item.choices, 'anggota-baru / lewati')
-        self.assertIn('mingguan 050', item.issue)
+        self.assertIn('sudah punya nomor mingguan lain', item.issue)
 
     def test_monthly_first(self):
-        build(self.path, rows())
-        self.assertIn('urutan', {i.key for i in mingguan.make_plan(self.path).unresolved})
+        build_card(self.path, cards())
+        build_book(self.book, [])
+        self.assertIn('urutan', {i.key for i in mingguan.make_plan(self.path, self.book).unresolved})
         self.monthly_member('Orang Lain')
-        self.assertNotIn('urutan', {i.key for i in mingguan.make_plan(self.path).unresolved})
-
-    def test_command_writes_reports(self):
-        build(self.path, rows())
-        folder = Path(self.tmp.name) / 'laporan'
-        out = StringIO()
-        call_command('import_piutang_mingguan', str(self.path), '--dry-run', '--keluaran', str(folder), stdout=out)
-        self.assertIn('Target: belum diberikan', out.getvalue())
-        self.assertEqual({p.name for p in folder.iterdir()}, {'laporan.txt', 'tinjauan.csv', 'pinjaman.csv'})
-        self.assertIn('PIUTANG MINGGUAN', (folder / 'laporan.txt').read_text(encoding='utf-8'))
-        for extra, message in (((), '--total-harapan'), (('--total-harapan', '1.000'), 'Commit ditolak')):
-            with self.assertRaisesMessage(CommandError, message):
-                call_command('import_piutang_mingguan', str(self.path), '--commit', '--keluaran', str(folder), *extra,
-                             stdout=StringIO())
+        self.assertNotIn('urutan', {i.key for i in mingguan.make_plan(self.path, self.book).unresolved})
