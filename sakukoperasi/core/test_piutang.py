@@ -147,7 +147,7 @@ def sample_rows():
         {'no': 150, 'date': datetime(2023, 3, 1), 'name': 'Andi Contoh (101)', 'addr': 'Dusun Mawar', 'tenor': 10,
          'loan': Decimal(2000000), 'jaminan': 'BPKB', 'merk': 'Honda', 'tahun': 2015,
          'pay': [(1, 240000, comment('1 April 2023')), (2, 240000, comment('2 Mei 2023'))]},
-        # Dibayar melebihi tagihan, dan lunas di Excel tetapi pembulatan angsuran menyisakan rupiah.
+        # Dibayar melebihi tagihan, dan lunas di Excel dengan total yang tidak habis dibagi tenor.
         {'no': 201, 'date': datetime(2022, 5, 1), 'name': 'Budi Fiktif', 'tenor': 5, 'loan': Decimal(1000000),
          'pay': [(1, 1104000, None)]},
         {'no': 202, 'date': datetime(2022, 5, 1), 'name': 'Citra Rekaan', 'tenor': 12, 'loan': Decimal(1000000),
@@ -229,7 +229,7 @@ class ImportTests(_Base):
         self.assertEqual(loan.installment_amount, Decimal(240000))  # 2.400.000 / 10
         self.assertEqual(loan.disbursed_amount, Decimal(2000000))
         tight = Loan.objects.get(legacy_contract_no='203')  # total Excel 1.000.000, bukan 954.000 menurut rumus
-        self.assertEqual(tight.installment_amount, Decimal(333334))
+        self.assertEqual(tight.installment_amount, Decimal(334000))  # 333.333,33 ke atas ke Rp1.000
 
     def test_collateral_only_when_filled(self):
         self.run_import()
@@ -258,12 +258,25 @@ class ImportTests(_Base):
         planned = next(loan for member in plan.members for loan in member.loans if loan.key == '201')
         self.assertEqual(planned.excess, Decimal(4000))
 
-    def test_rounding_dust_closes_a_loan_that_is_paid_in_excel(self):
+    def test_loan_paid_in_excel_is_closed_without_rounding_adjustment(self):
         plan, _ = self.run_import()
-        loan = Loan.objects.get(legacy_contract_no='202')  # 1.240.000 / 12 dibulatkan ke atas
-        self.assertEqual(loan.status, Loan.LoanStatus.LUNAS)
-        self.assertEqual(loan.remaining, 0)
-        self.assertIn('pembulatan', loan.payments.get().notes)
+        loan = Loan.objects.get(legacy_contract_no='202')  # 1.240.000 / 12 = 103.333,33
+        self.assertEqual((loan.total_due, loan.installment_amount), (1240000, 104000))
+        self.assertEqual((loan.status, loan.remaining), (Loan.LoanStatus.LUNAS, 0))
+        self.assertEqual(loan.payments.get().amount, 1240000)
+
+    def test_written_loans_match_excel_to_the_rupiah(self):
+        plan, _ = self.run_import()
+        for planned in plan.creatable_loans():
+            loan = Loan.objects.get(legacy_contract_no=planned.key)
+            self.assertEqual(loan.total_due, planned.row.total or planned.total_rule, planned.key)
+            if not planned.closed_amount:
+                self.assertEqual(loan.remaining, max(planned.row.calculated or 0, 0), planned.key)
+
+    def test_opening_balance_is_marked_undated(self):
+        self.run_import()
+        payments = LoanPayment.objects.filter(loan__legacy_contract_no='101').order_by('pk')
+        self.assertEqual([p.undated for p in payments], [True, False, False, False, False])
 
     def test_loan_without_payments_is_late_by_normal_rules_and_reported(self):
         self.run_import()
@@ -364,7 +377,8 @@ class ImportTests(_Base):
         member = Member.objects.create(id_member='IMP-0001', name='Orang Lain', address='x')
         Loan.objects.create(
             member=member, loan_type='weekly', loan_number=member.id_week, legacy_contract_no='M001-20250101',
-            loan_date=date(2025, 1, 1), loan_amount=1000, installment_amount=100, installment_duration=10)
+            loan_date=date(2025, 1, 1), loan_amount=1000, installment_amount=100, installment_duration=10,
+            total_due=1000)
         with self.assertRaises(importer.ImportBlocked) as ctx:
             self.run_import()
         self.assertEqual([item.code for item in ctx.exception.items], ['urutan-impor'])
@@ -587,7 +601,7 @@ class OverlapDecisionTests(_Base):
         item = plan.unresolved[0]
         self.assertEqual((item.key, item.suggestion), ('tumpang:811', ''))
         self.assertEqual(item.choices, 'tetap-ditagih / beda-orang / tutup-lama / lewati-lama')
-        self.assertIn('Belum diputuskan, tidak ikut dihitung di bawah: 1 pinjaman, Rp 700.002', report.overlap_totals(plan))
+        self.assertIn('Belum diputuskan, tidak ikut dihitung di bawah: 1 pinjaman, Rp 700.000', report.overlap_totals(plan))
         with self.assertRaises(importer.ImportBlocked):
             self.run_with('', accept=True)
 
@@ -596,7 +610,7 @@ class OverlapDecisionTests(_Base):
         old, new = self.loan('811'), self.loan('812')
         item = Tanggungan.objects.get()
         self.assertEqual((item.member, item.name), (new.member, 'Mira Karangan'))
-        self.assertEqual(item.remaining, 700000)  # sisa Excel, bukan 700.002 hasil pembulatan angsuran
+        self.assertEqual(item.remaining, 700000)
         self.assertIn('nomor kontrak 811', item.notes)
         self.assertEqual((old.member, old.status, new.status), (new.member, 'lunas', 'telat'))
         closing = old.payments.order_by('-payment_date').first()
@@ -616,7 +630,7 @@ class OverlapDecisionTests(_Base):
         self.assertEqual((old.member.name, old.status, old.payments.count()), ('Mira Karangan', 'telat', 1))
         self.assertEqual(new.status, 'telat')
         self.assertFalse(Tanggungan.objects.exists())
-        self.assertIn('Tetap berjalan sebagai anggota terpisah (beda-orang): 1 pinjaman, Rp 700.002',
+        self.assertIn('Tetap berjalan sebagai anggota terpisah (beda-orang): 1 pinjaman, Rp 700.000',
                       report.overlap_totals(plan))
         # Kontrak berikutnya milik pemilik kontrak terbaru, bukan anggota yang dipisah.
         rows = self.rows() + [loan_row(813, 'Mira Karangan', datetime(2024, 1, 1), 'Dusun Mawar')]
@@ -627,7 +641,7 @@ class OverlapDecisionTests(_Base):
         plan = self.run_with('tutup-lama')
         self.assertEqual(self.loan('811').status, 'lunas')
         self.assertFalse(Tanggungan.objects.exists())
-        self.assertIn('Ditutup, dianggap lunas (tutup-lama): 1 pinjaman, Rp 700.002', report.overlap_totals(plan))
+        self.assertIn('Ditutup, dianggap lunas (tutup-lama): 1 pinjaman, Rp 700.000', report.overlap_totals(plan))
 
     def test_each_old_contract_is_decided_on_its_own(self):
         rows = [loan_row(810, 'Mira Karangan', datetime(2021, 1, 1), 'Dusun Mawar')] + self.rows()

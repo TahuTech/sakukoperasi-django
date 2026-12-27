@@ -9,14 +9,15 @@ import difflib
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from itertools import combinations
 
 from openpyxl.utils import get_column_letter
 
+from core.models import monthly_installment, monthly_total
+
 from .reader import COL_FIRST_PAYMENT, TANGGUNGAN_KEY
 
-MONTHLY_RATE = Decimal('2')  # persen per bulan, flat
 BIG_LOAN = Decimal('10000000')
 MAX_TENOR = 36
 SIMILAR_NAME = 0.86
@@ -121,7 +122,6 @@ class LoanPlan:
     payments: list = field(default_factory=list)
     excel_paid: Decimal = ZERO
     excess: Decimal = ZERO
-    dust: Decimal = ZERO
     closed_amount: Decimal = ZERO
     moved_amount: Decimal = ZERO  # sisa yang dipindah ke Tanggungan (keputusan tetap-ditagih)
     moved_on: date | None = None
@@ -137,7 +137,7 @@ class LoanPlan:
 
     @property
     def total_due(self):
-        return self.installment * (self.tenor or 0)
+        return self.total_excel
 
     @property
     def paid(self):
@@ -348,7 +348,7 @@ def _check_row(loan, items):
             loan.skip_reason = 'Pinjaman janggal dilewati'
             return
 
-    rule_total = loan.principal * (100 + loan.tenor * MONTHLY_RATE) / 100
+    rule_total = monthly_total(loan.principal, loan.tenor)
     loan.total_rule = rule_total
     loan.total_excel = row.total if row.total and row.total > 0 else rule_total
     if row.total_cached_missing:
@@ -358,7 +358,7 @@ def _check_row(loan, items):
         items.add('total-beda', f'totalbeda:{row.excel_row}', [row], row.name,
                   f'Total Excel {_money(loan.total_excel)} berbeda dari rumus 2% flat ({_money(rule_total)}); '
                   'memakai total Excel.')
-    loan.installment = (loan.total_excel / loan.tenor).to_integral_value(rounding=ROUND_CEILING)
+    loan.installment = monthly_installment(loan.total_excel, loan.tenor)
 
     notes = [row.note] if row.note else []
     if row.paren_note:
@@ -417,12 +417,6 @@ def apply_payments(loan, undated, dated):
             payment.amount = max(room, ZERO)
         room -= payment.amount
     loan.payments = [p for p in sequence if p.amount > 0]
-
-    # Lunas di Excel, tetapi pembulatan angsuran ke atas menyisakan beberapa rupiah: tutup di pembayaran terakhir.
-    if loan.payments and loan.total_excel <= loan.excel_paid and loan.paid < loan.total_due:
-        loan.dust = loan.total_due - loan.paid
-        loan.payments[-1].amount += loan.dust
-        loan.payments[-1].note += f' (+{_money(loan.dust)} pembulatan angsuran)'
 
 
 def _check_remaining(loan, items):
@@ -647,8 +641,7 @@ def _resolve_overlap(group, items, kind='bulanan', choices=OVERLAP_CHOICES):
         elif choice == 'beda-orang':
             loan.split = True
         elif choice == 'tetap-ditagih':
-            # Yang ditagih adalah sisa menurut Excel, tanpa pembulatan angsuran ke atas.
-            loan.moved_amount = loan.remaining if loan.adjusted else loan.total_excel - loan.excel_paid
+            loan.moved_amount = loan.remaining
             loan.moved_on = later.loan_date
             loan.notes = '; '.join(filter(None, (loan.notes, 'Sisa dipindah ke Tanggungan')))
             _close(loan, later.loan_date, 'Ditutup saat impor: sisa dipindah ke Tanggungan (bukan uang masuk)')

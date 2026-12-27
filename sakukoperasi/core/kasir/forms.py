@@ -306,12 +306,11 @@ class LoanForm(TransactionForm):
 
     def confirmation(self):
         loan = self.instance
-        period = 'minggu' if loan.loan_type == Loan.LoanType.WEEKLY else 'bulan'
         rows = [
             ('Jenis', loan.get_loan_type_display()),
             ('Biaya admin (dipotong)', rupiah(loan.admin_fee)),
             ('Uang diserahkan', rupiah(loan.disbursed_amount)),
-            ('Angsuran', f'{rupiah(loan.installment_amount)} × {loan.installment_duration} {period}'),
+            ('Angsuran', loan.installment_plan),
             ('Total harus dibayar', rupiah(loan.total_due)),
             ('Angsuran pertama', next(loan.due_dates()).strftime('%d/%m/%Y')),
         ]

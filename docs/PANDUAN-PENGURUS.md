@@ -104,6 +104,7 @@ keduanya. Pencairan pinjaman tidak mencatat petugas.
 
 **Daftar tunggakan.** Tombol **Daftar tunggakan** di beranda kasir menampilkan siapa yang harus ditagih: pinjaman
 dikelompokkan menurut lama telat (dihitung dari jatuh tempo terlama yang belum dibayar), dan simpanan wajib terpisah.
+"Bayar terakhir" berisi **Tidak tercatat** bila yang ada hanya saldo awal dari Excel tanpa tanggal.
 Bisa dicari menurut nama atau alamat, lalu dicetak di kertas A4 (mendatar) dengan tombol **Cetak**; yang tercetak adalah
 yang sedang tampil. Halaman ini hanya membaca. Pinjaman yang angsurannya tidak menunggak tetapi masih punya denda, dan
 Tanggungan, tidak ada di sini.
@@ -161,6 +162,9 @@ SakuKoperasi.exe impor-piutang "piutang bulanan.xlsx" --dry-run --keluaran lapor
    dulu (SQLite; di PostgreSQL buat dengan `pg_dump` lalu tambah `--sudah-backup`), lalu semua masuk dalam **satu
    transaksi**. Bila masih ada item belum diputuskan atau ada kesalahan, tidak ada data yang masuk. Mengulang perintah
    aman: kontrak yang sudah masuk (dikenali dari nomor kontrak) dilewati.
+
+Total tagihan tiap pinjaman sama persis dengan kolom total di Excel. Angsuran bulanan dibulatkan ke atas ke Rp1.000 dan
+angsuran terakhir menyesuaikan sisanya.
 
 Catatan: nomor di kolom A adalah **nomor kontrak**, disimpan di pinjaman dan bisa dicari di
 kasir/admin. Pinjaman bulanan baru mendapat nomor berikutnya otomatis (mulai 1434); nomor melekat pada pinjaman, bukan

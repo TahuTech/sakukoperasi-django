@@ -222,7 +222,8 @@ curl http://localhost:8000/api/members/ -H 'Authorization: Token <token>'
 
 - Pinjam lagi setelah lunas memakai nomor yang sama, dibedakan dengan urutan **pinjaman ke-n** (`pinjaman_ke` di API).
 - Pembayaran bebas nominal, tidak bisa melebihi sisa pinjaman, dan tidak bisa diubah/dihapus.
-- **Telat**: total dibayar < angsuran × jumlah periode yang sudah jatuh tempo.
+- **Total tagihan** disimpan di tiap pinjaman. Bulanan: pinjaman × (1 + tenor × 2%). Angsuran bulanan dibulatkan ke atas ke Rp 1.000 dan angsuran terakhir menyesuaikan sisanya, mis. Rp 5.000.000 tenor 12: Rp 517.000 × 11 + Rp 513.000 = Rp 6.200.000.
+- **Telat**: total dibayar < jumlah angsuran yang sudah jatuh tempo (paling banyak sebesar total tagihan).
 - **Denda** diinput manual oleh petugas (nominal + alasan) dan dibayar terpisah.
 - **Lunas**: sisa pinjaman 0 dan tidak ada denda yang belum dibayar.
 - Jaminan tidak boleh dipakai di dua pinjaman yang belum lunas.

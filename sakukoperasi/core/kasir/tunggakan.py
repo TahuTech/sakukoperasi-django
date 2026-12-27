@@ -37,9 +37,10 @@ class Row:
     number: str
     arrears: Decimal
     oldest_due: date
-    last_paid: date | None
+    last_paid: date | None  # None: belum ada pembayaran, atau hanya saldo awal impor (`undated_only`)
     remaining: Decimal | None = None  # None: tidak berlaku (simpanan wajib)
     penalties: Decimal | None = None
+    undated_only: bool = False
 
 
 def age_group(oldest_due, today):
@@ -54,7 +55,7 @@ def _member_match(query, prefix=''):
 
 
 def loan_rows(types, query, today):
-    last_paid = LoanPayment.objects.filter(loan=OuterRef('pk')).values('loan').annotate(last=Max('payment_date'))
+    last_paid = LoanPayment.objects.filter(loan=OuterRef('pk'), undated=False).values('loan').annotate(last=Max('payment_date'))
     loans = (
         Loan.objects.with_totals()
         .filter(loan_type__in=types)
@@ -66,7 +67,7 @@ def loan_rows(types, query, today):
         loans = loans.filter(_member_match(query, 'member__'))
     return [
         Row(loan.member, loan.full_label, loan.arrears, loan.next_due, loan.last_paid, loan.remaining,
-            loan.unpaid_penalties)
+            loan.unpaid_penalties, undated_only=loan.last_paid is None and loan.total_paid > 0)
         for loan in (assess(loan, today) for loan in loans) if loan.arrears
     ]
 
