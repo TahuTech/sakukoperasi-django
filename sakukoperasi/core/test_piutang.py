@@ -376,7 +376,7 @@ class ImportTests(_Base):
     def test_monthly_import_after_weekly_needs_confirmation(self):
         member = Member.objects.create(id_member='IMP-0001', name='Orang Lain', address='x')
         Loan.objects.create(
-            member=member, loan_type='weekly', loan_number=member.id_week, legacy_contract_no='M001-20250101',
+            member=member, loan_type='weekly', loan_number='001', legacy_contract_no='M001-20250101',
             loan_date=date(2025, 1, 1), loan_amount=1000, installment_amount=100, installment_duration=10,
             total_due=1000)
         with self.assertRaises(importer.ImportBlocked) as ctx:

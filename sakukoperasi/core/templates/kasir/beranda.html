@@ -24,7 +24,7 @@
       <div class="identitas">
         <div>
           <h1>{{ member.name }}</h1>
-          <p>{{ member.id_member }} · Mingguan {{ member.id_week }} · Bulanan {{ member.id_month }}{% if not member.is_active %} · <strong>nonaktif</strong>{% endif %}</p>
+          <p>{{ member.id_member }}{% if member.id_week %} · Mingguan {{ member.id_week }}{% endif %}{% if member.contract %} · Kontrak {{ member.contract }}{% endif %}{% if not member.is_active %} · <strong>nonaktif</strong>{% endif %}</p>
         </div>
         <div class="lencana">
           {% for label, tone in badges %}<span class="{{ tone }}">{{ label }}</span>{% endfor %}

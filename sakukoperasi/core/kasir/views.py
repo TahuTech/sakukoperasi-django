@@ -105,6 +105,7 @@ def beranda(request):
 @requires('member.view_member')
 def anggota(request, pk):
     member = get_object_or_404(Member, pk=pk)
+    data.add_contracts([member])
     user = request.user
     loans = data.open_loans(member) if user.has_perm('member.view_loan') else None
     mandatory = data.mandatory_summary(member) if user.has_perm('member.view_membersavingsaccount') else None

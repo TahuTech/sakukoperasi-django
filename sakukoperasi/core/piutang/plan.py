@@ -44,10 +44,13 @@ class Item:
     allowed: str = ''
     decision: str = ''
     error: str = ''
+    label: str = ''  # pilihan untuk dibaca orang, bila pola regex-nya rumit
 
     @property
     def choices(self):
         """Pilihan untuk dibaca orang (bukan pola regex)."""
+        if self.label:
+            return self.label
         return self.allowed.replace(PARTIAL, 'gabung:nomor+nomor').replace('\\-', '-').replace('|', ' / ')
 
     @property
@@ -63,9 +66,10 @@ class Items:
     def __init__(self, decisions, accept_suggestions):
         self.decisions, self.accept, self.all = decisions, accept_suggestions, []
 
-    def add(self, code, key, rows, name, issue, suggestion='', needs_decision=False, allowed='', partial_keys=()):
+    def add(self, code, key, rows, name, issue, suggestion='', needs_decision=False, allowed='', partial_keys=(),
+            label=''):
         item = Item(code, key, [r.excel_row for r in rows], ', '.join(r.raw_no for r in rows), name, issue,
-                    suggestion, needs_decision, allowed)
+                    suggestion, needs_decision, allowed, label=label)
         if needs_decision:
             value = self.decisions.get(key, '').strip()
             if value.lower().startswith('gabung:'):

@@ -27,7 +27,7 @@ class Person:
     """Anggota yang sudah ada di aplikasi."""
     pk: int
     id_member: str
-    id_week: int
+    id_week: int | None
     name: str
     address: str = ''
     is_active: bool = True
@@ -50,13 +50,13 @@ def load_people():
             labels.append(f'bulanan {loan.legacy_contract_no or loan.number_label}')
         elif loan.member_id not in weekly:  # semua pinjaman mingguan seorang anggota bernomor sama
             weekly.add(loan.member_id)
-            labels.append(f'mingguan {loan.loan_number}')
+            labels.append(f'mingguan {loan.loan_number or "tanpa nomor"}')
     voluntary = set(
         Savings.objects.filter(product__code=SavingsProduct.VOLUNTARY, nasabah__member__isnull=False)
         .values_list('nasabah__member_id', flat=True)
     )
     return [
-        Person(m.pk, m.id_member, int(m.id_week), m.name, m.address, m.is_active, loans.get(m.pk, []),
+        Person(m.pk, m.id_member, int(m.id_week) if m.id_week else None, m.name, m.address, m.is_active, loans.get(m.pk, []),
                m.pk in weekly, m.pk in voluntary)
         for m in Member.objects.order_by('id_member')
     ]
@@ -91,10 +91,11 @@ def similar_people(names, people):
     return [person for person in people if any(is_similar(name, person.name) for name in names)]
 
 
-def ask(items, key, rows, name, address, linkable, blocked=(), blocked_reason=''):
+def ask(items, key, rows, name, address, linkable, blocked=(), blocked_reason='', taken=''):
     """
     Item tinjauan `hubungkan-anggota`. Mengembalikan (anggota yang dipilih atau None, dilewati?).
     `blocked`: mirip tetapi tidak bisa dihubungkan; ditampilkan agar tidak menjadi anggota kedua diam-diam.
+    `taken`: alasan anggota baru tidak mungkin (nomornya sudah dimiliki orang lain di aplikasi).
     """
     if not linkable and not blocked:
         return None, False
@@ -102,7 +103,10 @@ def ask(items, key, rows, name, address, linkable, blocked=(), blocked_reason=''
     issue += '; '.join(person.describe() for person in [*linkable, *blocked]) + '.'
     if blocked:
         issue += f' Tidak bisa dihubungkan: {", ".join(p.id_member for p in blocked)} ({blocked_reason}).'
-    allowed = [*(re.escape(LINK + person.id_member) for person in linkable), NEW, *([SKIP] if blocked else [])]
+    if taken:
+        issue += f' {taken}'
+    allowed = [*(re.escape(LINK + person.id_member) for person in linkable), *([] if taken else [NEW]),
+               *([SKIP] if blocked or taken else [])]
     choice = items.add('hubungkan-anggota', key, rows, name, issue, '', True, '|'.join(allowed))
     return next((p for p in linkable if choice == LINK + p.id_member), None), choice == SKIP
 

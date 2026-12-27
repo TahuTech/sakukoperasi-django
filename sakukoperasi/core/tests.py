@@ -128,18 +128,18 @@ class MemberIdTests(TestCase):
     def test_ids_are_generated_sequentially(self):
         first = create_member('A001')
         second = create_member('A002')
-        self.assertEqual((first.id_week, first.id_month), ('001', '0001'))
-        self.assertEqual((second.id_week, second.id_month), ('002', '0002'))
+        self.assertEqual((first.id_week, first.id_month), (None, '0001'))  # nomor mingguan menunggu pinjaman pertama
+        self.assertEqual((second.id_week, second.id_month), (None, '0002'))
 
     def test_manual_id_is_normalized(self):
         member = create_member('A001', id_week='7', id_month='12')
         self.assertEqual((member.id_week, member.id_month), ('007', '0012'))
 
     def test_generated_id_skips_ids_taken_meanwhile(self):
-        create_member('A001')  # id_week 001
-        create_member('A002', id_week='002', id_month='0002')
+        create_member('A001')  # id_month 0001
+        create_member('A002', id_month='0002')
         third = create_member('A003')
-        self.assertEqual(third.id_week, '003')
+        self.assertEqual(third.id_month, '0003')
 
 
 def create_rate(loan_type, loan_amount=1_000_000, installment_count=10, installment_amount=120_000, admin_fee=50_000):
@@ -299,9 +299,9 @@ class LoanNumberTests(LoanTestMixin, TestCase):
         self.assertEqual(monthly.sequence, 1)
 
     def test_number_is_snapshot_when_member_id_changes(self):
-        loan = self.create_weekly()
+        loan = self.create_monthly()
         original = loan.loan_number
-        self.member.id_week = '999'
+        self.member.id_month = '9999'
         self.member.save()
         loan.refresh_from_db()
         self.assertEqual(loan.loan_number, original)
@@ -414,7 +414,8 @@ class LoanApiTests(LoanTestMixin, TestCase):
             format='json',
         )
         self.assertEqual(response.status_code, 201, response.content)
-        self.assertEqual(response.json()['nomor_pinjaman'], self.member.id_week)
+        self.member.refresh_from_db()
+        self.assertEqual((response.json()['nomor_pinjaman'], self.member.id_week), ('001', '001'))
         self.assertEqual(response.json()['pinjaman_ke'], 1)
         self.assertEqual(response.json()['disbursed_amount'], '490000.00')
 
@@ -614,8 +615,19 @@ class ConcurrencyTests(TransactionTestCase):
         errors = self.run_parallel(lambda i: create_member(f'P{i:03d}'), count=8)
 
         self.assertEqual(errors, [])
-        week_ids = sorted(Member.objects.values_list('id_week', flat=True))
-        self.assertEqual(week_ids, [f'{i:03d}' for i in range(1, 9)])
+        month_ids = sorted(Member.objects.values_list('id_month', flat=True))
+        self.assertEqual(month_ids, [f'{i:04d}' for i in range(1, 9)])
+
+    def test_parallel_first_weekly_loans_get_unique_numbers(self):
+        rate = create_rate(WEEKLY, loan_amount=500_000, installment_amount=50_000)
+        members = [create_member(f'P{i:03d}') for i in range(6)]
+        errors = self.run_parallel(
+            lambda i: Loan.objects.create(member=members[i], loan_rate_table=rate, loan_date=date(2026, 1, 1)), count=6)
+
+        self.assertEqual(errors, [])
+        numbers = sorted(Member.objects.values_list('id_week', flat=True))
+        self.assertEqual(numbers, [f'{i:03d}' for i in range(1, 7)])
+        self.assertEqual(sorted(Loan.objects.values_list('loan_number', flat=True)), numbers)
 
 
 class ApiPermissionTests(TestCase):

@@ -175,7 +175,7 @@ class AccessTests(KasirTestCase):
 
 class HomeTests(KasirTestCase):
     def test_search_by_name_and_ids(self):
-        for query in ('budi', 'A-001', self.member.id_week, str(int(self.member.id_month))):
+        for query in ('budi', 'A-001'):
             response = self.client.get(reverse('kasir:cari'), {'q': query})
             self.assertContains(response, 'Budi Santoso', msg_prefix=query)
         self.assertContains(self.client.get(reverse('kasir:cari'), {'q': 'zzz'}), 'Tidak ada anggota')
@@ -478,7 +478,7 @@ class ContractNumberTests(KasirTestCase):
         second.save()
         self.assertEqual(second.legacy_contract_no, '1435')
 
-    def test_weekly_loans_keep_using_id_week(self):
+    def test_weekly_loans_use_the_weekly_number(self):
         rule = LoanRule.objects.create(loan_type='weekly', max_loan_amount=500_000, max_installments=10, interest_rate=0)
         rate = LoanRateTable.objects.create(
             loan_rule=rule, loan_amount=500_000, installment_count=10, installment_amount=50_000)
@@ -503,8 +503,8 @@ class ContractNumberTests(KasirTestCase):
         self.assertContains(self.client.get(self.url('angsuran')), 'Kontrak 1434')
         result = self.client.get(reverse('kasir:cari'), {'q': '1434'})
         self.assertContains(result, 'Budi Santoso')
-        self.assertContains(result, '<strong>Kontrak 1434</strong>', html=True)
-        self.assertNotContains(self.client.get(reverse('kasir:cari'), {'q': 'Budi'}), 'Kontrak 1434')
+        self.assertContains(result, 'Kontrak 1434')
+        self.assertContains(self.client.get(reverse('kasir:cari'), {'q': 'Budi'}), 'Kontrak 1434')
 
 
 class TanggunganTests(KasirTestCase):

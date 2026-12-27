@@ -31,7 +31,7 @@ class ArrearsPageTests(KasirTestCase):
         """Pinjaman seperti hasil impor (tanpa tabel tarif)."""
         weekly = kind == 'weekly'
         loan = Loan.objects.create(
-            member=member, loan_type=kind, loan_number=member.id_week if weekly else member.id_month,
+            member=member, loan_type=kind, loan_number=f'{member.pk:03d}' if weekly else member.id_month,
             legacy_contract_no=f'{kind[0].upper()}{member.pk}', loan_date=self.today - timedelta(days=days_ago),
             loan_amount=amount * count, total_due=total or amount * count, installment_amount=amount, installment_duration=count,
         )
