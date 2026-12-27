@@ -357,7 +357,7 @@ def _find_member(person, group, existing_keys, members, used, items, reserved):
             linkable.append(holder)
     target, skipped = anggota.ask(
         items, f'anggota:{person.number}:{person.key}', person.card or person.book, person.name,
-        (person.latest.address or 'tanpa alamat') + ('' if person.card else '; hanya di buku lama'), linkable,
+        (person.latest.address or 'tanpa alamat') + ('' if person.card else '; hanya di buku lama'), members, linkable,
         [m for m in similar if m not in linkable], 'sudah punya nomor mingguan lain', taken)
     if skipped or (holder and not target):
         return None, taken or 'Mirip dengan anggota yang sudah punya nomor mingguan lain'

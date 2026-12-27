@@ -2,7 +2,10 @@
 Menghubungkan nama di Excel dengan anggota yang sudah ada, dipakai impor mingguan dan tabungan.
 
 Nama yang sama atau mirip TIDAK dihubungkan otomatis dan tidak diberi saran: pengurus memilih
-"hubungkan:<id_member>" atau "anggota-baru" di tinjauan.
+"hubungkan:<penunjuk>" atau "anggota-baru" di tinjauan.
+
+Penunjuk yang stabil: `kontrak-1420` (pemilik kontrak itu) dan `mingguan-067` (pemilik nomor mingguan itu). ID anggota
+(`IMP-0012`) juga diterima, tetapi bergeser bila keputusan penggabungan di impor bulanan berubah.
 """
 
 import difflib
@@ -16,6 +19,7 @@ from .reader import normalize_text
 NEW = 'anggota-baru'
 LINK = 'hubungkan:'
 SKIP = 'lewati'
+EXCEL_NAME = 'Nama di Excel: '  # di catatan pinjaman, bila anggotanya memakai nama dari kontrak lain
 CLOSE_WORD = 0.82
 # Sapaan dan awalan umum yang sering ada di satu buku tetapi tidak di buku lain.
 NOISE = {'h', 'hj', 'haji', 'hajah', 'pak', 'bapak', 'bu', 'ibu', 'mas', 'mbak', 'moch', 'moh', 'much', 'muh',
@@ -32,20 +36,44 @@ class Person:
     address: str = ''
     is_active: bool = True
     loans: list = field(default_factory=list)  # label pinjaman, untuk membantu pengurus mengenali orangnya
+    contracts: list = field(default_factory=list)  # nomor kontrak bulanan, lalu pengenal pinjaman mingguan; terbaru dulu
+    aliases: list = field(default_factory=list)  # nama lain orang ini di Excel
     has_weekly: bool = False
     has_voluntary: bool = False
 
+    @property
+    def pointer(self):
+        """Penunjuk yang tetap menunjuk orang ini walau impor sebelumnya diulang dengan keputusan lain."""
+        if self.contracts and not (self.id_week and self.contracts[0].startswith('M')):
+            return f'kontrak-{self.contracts[0]}'
+        return f'mingguan-{self.id_week:03d}' if self.id_week else self.id_member
+
+    def matches(self, pointer):
+        kind, _, value = pointer.upper().partition('-')
+        if kind == 'KONTRAK':
+            return value in (contract.upper() for contract in self.contracts)
+        if kind == 'MINGGUAN':
+            return value.isdigit() and int(value) == self.id_week
+        return pointer.upper() == self.id_member.upper()
+
     def describe(self):
-        details = [self.address or 'tanpa alamat', 'pinjaman ' + ', '.join(self.loans) if self.loans else 'tanpa pinjaman']
+        details = [self.address or 'tanpa alamat', *(f'juga tercatat "{name}"' for name in self.aliases), 'pinjaman ' + ', '.join(self.loans) if self.loans else 'tanpa pinjaman']
         if not self.is_active:
             details.append('nonaktif')
         return f'{self.id_member} "{self.name}" ({"; ".join(details)})'
 
 
 def load_people():
-    loans, weekly = {}, set()
+    loans, weekly, contracts, aliases = {}, set(), {}, {}
     for loan in Loan.objects.order_by('loan_date', 'pk'):
         labels = loans.setdefault(loan.member_id, [])
+        if loan.legacy_contract_no:
+            is_weekly = loan.loan_type == Loan.LoanType.WEEKLY
+            contracts.setdefault(loan.member_id, {}).setdefault(is_weekly, []).insert(0, loan.legacy_contract_no)
+        for note in loan.notes.split('; '):
+            names = aliases.setdefault(loan.member_id, [])
+            if note.startswith(EXCEL_NAME) and note[len(EXCEL_NAME):] not in names:
+                names.append(note[len(EXCEL_NAME):])
         if loan.loan_type != Loan.LoanType.WEEKLY:
             labels.append(f'bulanan {loan.legacy_contract_no or loan.number_label}')
         elif loan.member_id not in weekly:  # semua pinjaman mingguan seorang anggota bernomor sama
@@ -57,7 +85,8 @@ def load_people():
     )
     return [
         Person(m.pk, m.id_member, int(m.id_week) if m.id_week else None, m.name, m.address, m.is_active, loans.get(m.pk, []),
-               m.pk in weekly, m.pk in voluntary)
+               [number for is_weekly in (False, True) for number in contracts.get(m.pk, {}).get(is_weekly, [])],
+               aliases.get(m.pk, []), m.pk in weekly, m.pk in voluntary)
         for m in Member.objects.order_by('id_member')
     ]
 
@@ -88,27 +117,52 @@ def is_similar(a, b):
 
 
 def similar_people(names, people):
-    return [person for person in people if any(is_similar(name, person.name) for name in names)]
+    return [person for person in people if any(is_similar(name, other) for name in names for other in (person.name, *person.aliases))]
 
 
-def ask(items, key, rows, name, address, linkable, blocked=(), blocked_reason='', taken=''):
+def _pointer_problem(pointer, target, people, linkable, blocked, blocked_reason):
+    """Alasan penunjuk ditolak; kosong bila menunjuk salah satu calon."""
+    owner = target or next((p for p in people if p.matches(pointer)), None)
+    if owner is None:
+        kind, _, value = pointer.partition('-')
+        what = {'kontrak': f'tidak ada anggota dengan nomor kontrak {value}',
+                'mingguan': f'tidak ada anggota dengan nomor mingguan {value}'}.get(
+                    kind.lower(), f'anggota "{pointer}" tidak ditemukan')
+        return f'{what}.'
+    if owner in linkable:
+        return ''
+    reason = blocked_reason if owner in blocked else 'namanya tidak mirip, atau sudah dihubungkan ke baris lain'
+    return f'{owner.id_member} "{owner.name}" bukan calon di item ini ({reason}).'
+
+
+def ask(items, key, rows, name, address, people, linkable, blocked=(), blocked_reason='', taken=''):
     """
     Item tinjauan `hubungkan-anggota`. Mengembalikan (anggota yang dipilih atau None, dilewati?).
     `blocked`: mirip tetapi tidak bisa dihubungkan; ditampilkan agar tidak menjadi anggota kedua diam-diam.
+    `people`: semua anggota, untuk menjelaskan penunjuk yang salah.
     `taken`: alasan anggota baru tidak mungkin (nomornya sudah dimiliki orang lain di aplikasi).
     """
-    if not linkable and not blocked:
+    decision = items.decision(key)
+    pointer = decision[len(LINK):] if decision.startswith(LINK) else ''
+    if not linkable and not blocked and not pointer:
         return None, False
-    issue = f'"{name}" ({address or "tanpa alamat"}) mirip dengan anggota yang sudah ada: '
-    issue += '; '.join(person.describe() for person in [*linkable, *blocked]) + '.'
+    issue = f'"{name}" ({address or "tanpa alamat"}) '
+    if linkable or blocked:
+        issue += 'mirip dengan anggota yang sudah ada: '
+        issue += '; '.join(person.describe() for person in [*linkable, *blocked]) + '.'
+    else:  # keputusan lama tidak boleh hilang diam-diam dan menjadi anggota baru
+        issue += 'tidak mirip dengan anggota mana pun, tetapi diputuskan untuk dihubungkan.'
     if blocked:
         issue += f' Tidak bisa dihubungkan: {", ".join(p.id_member for p in blocked)} ({blocked_reason}).'
     if taken:
         issue += f' {taken}'
-    allowed = [*(re.escape(LINK + person.id_member) for person in linkable), *([] if taken else [NEW]),
-               *([SKIP] if blocked or taken else [])]
-    choice = items.add('hubungkan-anggota', key, rows, name, issue, '', True, '|'.join(allowed))
-    return next((p for p in linkable if choice == LINK + p.id_member), None), choice == SKIP
+    others = [*([] if taken else [NEW]), *([SKIP] if blocked or taken else [])]
+    target = next((p for p in linkable if p.matches(pointer)), None) if pointer else None
+    problem = _pointer_problem(pointer, target, people, linkable, blocked, blocked_reason) if pointer else ''
+    choice = items.add(
+        'hubungkan-anggota', key, rows, name, issue, '', True, '|'.join([re.escape(LINK) + '.+', *others]),
+        label=' / '.join([*(LINK + person.pointer for person in linkable), *others]), problem=problem)
+    return (None if problem else target), choice == SKIP
 
 
 def imported_before(*kinds):

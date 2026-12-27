@@ -185,8 +185,10 @@ urutan itu aplikasi bisa menawarkan anggota yang sudah ada, supaya satu orang ti
 tinjauan memuat `urutan-impor` dan commit ditolak sampai diisi `lanjut`.
 
 `hubungkan-anggota` (mingguan dan tabungan) muncul bila nama di Excel sama atau mirip dengan anggota yang sudah ada;
-alamat dan nomor pinjaman calonnya ditampilkan. Tidak ada saran, jadi harus diputuskan: `hubungkan:IMP-0012` bila orang yang
-sama, `anggota-baru` bila orang lain. Yang tidak mirip siapa pun dibuatkan anggota baru. Tiap nasabah tabungan terhubung ke
+alamat dan nomor pinjaman calonnya ditampilkan. Tidak ada saran, jadi harus diputuskan: `hubungkan:kontrak-1420` (pemilik
+kontrak bulanan itu) atau `hubungkan:mingguan-067` (pemilik nomor mingguan itu) bila orang yang sama, `anggota-baru` bila
+orang lain. Semua nomor kontrak milik calon boleh dipakai. `hubungkan:IMP-0012` juga diterima, tetapi kode IMP bergeser
+bila keputusan impor bulanan berubah. Penunjuk yang tidak ditemukan atau bukan calon di item itu ditolak. Yang tidak mirip siapa pun dibuatkan anggota baru. Tiap nasabah tabungan terhubung ke
 satu anggota sehingga bisa dicari, setor, dan tarik di kasir. Akun simpanan pokok/wajib tidak dibuat otomatis.
 
 #### Piutang mingguan dan tabungan

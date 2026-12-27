@@ -269,7 +269,7 @@ def _match_member(account, people, used, items):
     similar = [p for p in anggota.similar_people([row.name], people) if p.pk not in used]
     # Satu nasabah hanya boleh punya satu rekening sukarela.
     target, _ = anggota.ask(
-        items, f'anggota:{row.excel_row}', [_Ref(row)], row.name, row.address,
+        items, f'anggota:{row.excel_row}', [_Ref(row)], row.name, row.address, people,
         [p for p in similar if not p.has_voluntary], [p for p in similar if p.has_voluntary],
         'sudah punya rekening sukarela')
     if target:

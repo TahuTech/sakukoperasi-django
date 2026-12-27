@@ -66,18 +66,25 @@ class Items:
     def __init__(self, decisions, accept_suggestions):
         self.decisions, self.accept, self.all = decisions, accept_suggestions, []
 
+    def decision(self, key):
+        """Isi kolom keputusan, dirapikan."""
+        value = self.decisions.get(key, '').strip()
+        if value.lower().startswith('gabung:'):
+            return 'gabung:' + re.sub(r'\s+', '', value[len('gabung:'):]).upper()
+        if value.lower().startswith('hubungkan:'):
+            return 'hubungkan:' + re.sub(r'\s+', '', value[len('hubungkan:'):])
+        return value
+
     def add(self, code, key, rows, name, issue, suggestion='', needs_decision=False, allowed='', partial_keys=(),
-            label=''):
+            label='', problem=''):
         item = Item(code, key, [r.excel_row for r in rows], ', '.join(r.raw_no for r in rows), name, issue,
                     suggestion, needs_decision, allowed, label=label)
         if needs_decision:
-            value = self.decisions.get(key, '').strip()
-            if value.lower().startswith('gabung:'):
-                value = 'gabung:' + re.sub(r'\s+', '', value[len('gabung:'):]).upper()
-            if value.lower().startswith('hubungkan:'):
-                value = 'hubungkan:' + value[len('hubungkan:'):].strip()
+            value = self.decision(key)
             if value and not re.fullmatch(allowed, value):
                 item.error = f'Keputusan "{value}" tidak valid; pilihan: {item.choices}.'
+            elif problem:
+                item.error = f'Keputusan "{value}" tidak valid; {problem} Pilihan: {item.choices}.'
             elif value.startswith('gabung:') and (problem := _partial_problem(value, partial_keys)):
                 item.error = f'Keputusan "{value}" tidak valid; {problem}'
             elif value:
