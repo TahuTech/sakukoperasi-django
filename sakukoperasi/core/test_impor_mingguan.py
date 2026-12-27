@@ -276,7 +276,7 @@ class LinkTests(WeeklyCase):
         known = self.monthly_member()
         item, = self.blocked()
         self.assertEqual((item.code, item.suggestion), ('hubungkan-anggota', ''))
-        self.assertEqual(item.choices, 'hubungkan:IMP-0001 / anggota-baru')
+        self.assertEqual(item.choices, 'hubungkan:kontrak-901 / anggota-baru')
         self.assertIn('IMP-0001 "Budy Fiktif" (Dusun Mawar; pinjaman bulanan 901)', item.issue)
         self.run_import(decisions={item.key: 'hubungkan: IMP-0001'})
         known.refresh_from_db()
@@ -318,7 +318,7 @@ class LinkTests(WeeklyCase):
     def test_number_held_by_someone_else_is_never_taken(self):
         Member.objects.create(id_member='A-1', name='Orang Lain', address='x', id_week='007')
         item, = self.blocked()
-        self.assertEqual(item.choices, 'hubungkan:A-1 / lewati')
+        self.assertEqual(item.choices, 'hubungkan:mingguan-007 / lewati')
         self.assertIn('Nomor 007 di aplikasi milik A-1', item.issue)
         self.run_import(decisions={item.key: 'lewati'})
         self.assertEqual(Member.objects.get(id_week='007').name, 'Orang Lain')

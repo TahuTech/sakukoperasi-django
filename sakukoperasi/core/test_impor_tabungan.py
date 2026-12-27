@@ -177,7 +177,7 @@ class SavingsImportTests(TestCase):
         member = self.member('Andy Contoh / Rini')
         item, = self.blocked(accept=True)
         self.assertEqual((item.code, item.suggestion), ('hubungkan-anggota', ''))
-        self.assertEqual(item.choices, 'hubungkan:IMP-0007 / anggota-baru')
+        self.assertEqual(item.choices, 'hubungkan:kontrak-950 / anggota-baru')
         self.assertIn('(Dusun Mawar; pinjaman bulanan 950)', item.issue)
         self.run_import(decisions={item.key: 'hubungkan:IMP-0007'})
         self.assertEqual(member.nasabah.rekening.get().balance, 1300)

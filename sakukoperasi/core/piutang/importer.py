@@ -14,7 +14,7 @@ from core.models import Jaminan, Loan, LoanPayment, Member, Savings, Tanggungan,
 
 from . import anggota
 from .plan import Items, build_plan
-from .reader import read_sheet
+from .reader import normalize_text, read_sheet
 
 MEMBER_PREFIX = 'IMP-'
 
@@ -174,6 +174,9 @@ def write_payments(loan, loan_plan, created):
 
 def _write_loan(member, loan_plan, created):
     row = loan_plan.row
+    notes = loan_plan.notes
+    if normalize_text(row.name) != normalize_text(member.name):  # digabung: anggota memakai nama kontrak terbaru
+        notes = '; '.join(filter(None, (notes, anggota.EXCEL_NAME + row.name)))
     jaminan = None
     if row.collateral:
         jaminan = Jaminan.objects.create(
@@ -187,7 +190,7 @@ def _write_loan(member, loan_plan, created):
         sequence=(last.sequence if last else 0) + 1, jaminan=jaminan, loan_date=loan_plan.loan_date,
         installment_amount=loan_plan.installment, installment_duration=loan_plan.tenor,
         total_due=loan_plan.total_due, loan_amount=loan_plan.principal, admin_fee=Decimal('0'), disbursed_amount=loan_plan.principal,
-        legacy_contract_no=loan_plan.key, notes=loan_plan.notes,
+        legacy_contract_no=loan_plan.key, notes=notes,
     )
     try:
         loan.save()  # full_clean(): aturan yang sama dengan input biasa, kecuali tarif & jaminan wajib
